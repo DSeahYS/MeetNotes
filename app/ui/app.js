@@ -54,6 +54,11 @@
     elapsedTimer: null,
     lastElapsedTick: 0,
     streamingChatEl: null,
+    liveSideTab: "summary",
+    liveChatMessages: [],
+    liveChatPending: false,
+    liveChatEpoch: 0,
+    streamingLiveChatEl: null,
   };
 
   function esc(val) {
@@ -956,15 +961,30 @@
         </div>
 
         <div class="live-side">
-          <div class="card">
-            <div class="card-header">
-              <h3 class="card-title">Live Summary</h3>
-              <div class="row">
+          <div class="card live-top-card">
+            <div class="card-header live-side-card-header">
+              <div class="tabs live-side-tabs" role="tablist" aria-label="Live assistant panel">
+                <button class="tab-btn${state.liveSideTab !== "qa" ? " active" : ""}" type="button" role="tab" aria-selected="${state.liveSideTab !== "qa" ? "true" : "false"}" data-live-side-tab="summary">Live Summary</button>
+                <button class="tab-btn${state.liveSideTab === "qa" ? " active" : ""}" type="button" role="tab" aria-selected="${state.liveSideTab === "qa" ? "true" : "false"}" data-live-side-tab="qa">Ask AI</button>
+              </div>
+              <div class="row${state.liveSideTab === "qa" ? " hidden" : ""}" id="liveSummaryActions">
                 <span class="dim tnum" id="liveSummaryMeta" style="font-size:11.5px">${state.liveSummary && state.liveSummary.updated_at ? `Updated ${esc(fmtDate(state.liveSummary.updated_at))}` : ""}</span>
                 <button class="btn btn-secondary btn-xs" id="btnRefreshSummary" type="button" ${!isRec && !isPaused ? "disabled" : ""}>Refresh Now</button>
               </div>
+              <div class="row${state.liveSideTab === "qa" ? "" : " hidden"}" id="liveQaActions">
+                <button class="btn btn-ghost btn-xs" id="btnClearLiveChat" type="button" ${!state.liveChatMessages.length || state.liveChatPending ? "disabled" : ""}>Clear</button>
+              </div>
             </div>
-            <div id="liveSummaryBody">${renderLiveSummaryBody(state.liveSummary)}</div>
+            <div id="liveSummaryPane" class="${state.liveSideTab === "qa" ? "hidden" : ""}">
+              <div id="liveSummaryBody">${renderLiveSummaryBody(state.liveSummary)}</div>
+            </div>
+            <div id="liveQaPane" class="live-qa-pane${state.liveSideTab === "qa" ? "" : " hidden"}">
+              <div class="chat-messages live-chat-messages" id="liveChatMessages">${renderLiveChatMessagesHtml()}</div>
+              <div class="chat-input-row live-chat-input-row">
+                <textarea class="textarea" id="liveChatInput" rows="1" placeholder="Ask about this meeting or folder docs… (Enter to ask)"></textarea>
+                <button class="btn btn-primary btn-sm" id="btnLiveAsk" type="button" ${state.liveChatPending ? "disabled" : ""}>${state.liveChatPending ? "…" : "Ask"}</button>
+              </div>
+            </div>
           </div>
 
           <div class="card" style="flex:1;min-height:240px;">
@@ -1086,6 +1106,33 @@
       }
     });
     root.querySelector("#btnLiveOverlay").addEventListener("click", () => toggleOverlay());
+    root.querySelectorAll("[data-live-side-tab]").forEach((btn) => {
+      btn.addEventListener("mousedown", (e) => e.preventDefault());
+      btn.addEventListener("click", () => setLiveSideTab(btn.dataset.liveSideTab));
+    });
+    root.querySelector("#btnClearLiveChat").addEventListener("click", () => {
+      state.liveChatEpoch += 1;
+      state.liveChatMessages = [];
+      state.liveChatPending = false;
+      state.streamingLiveChatEl = null;
+      updateLiveQaDom();
+    });
+    const liveChatInput = root.querySelector("#liveChatInput");
+    root.querySelector("#btnLiveAsk").addEventListener("click", () => {
+      sendLiveQuestion(liveChatInput.value);
+    });
+    liveChatInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendLiveQuestion(liveChatInput.value);
+      }
+    });
+    bindLiveQaChips(root.querySelector("#liveChatMessages"));
+    const liveChatScroller = root.querySelector("#liveChatMessages");
+    if (liveChatScroller && state.liveChatMessages.length) {
+      liveChatScroller.scrollTop = liveChatScroller.scrollHeight;
+    }
+
     root.querySelector("#btnRefreshSummary").addEventListener("click", async () => {
       const btn = root.querySelector("#btnRefreshSummary");
       btn.disabled = true;
@@ -1330,6 +1377,10 @@
     state.segments = [];
     state.liveSummary = null;
     state.liveImages = [];
+    state.liveChatMessages = [];
+    state.liveChatPending = false;
+    state.liveChatEpoch += 1;
+    state.streamingLiveChatEl = null;
     state.elapsedS = 0;
     state.audioMonitorActive = false;
     state.transcriptAutoScroll = true;
@@ -1448,6 +1499,110 @@
         : "";
     }
     if (badge) badge.textContent = contextBadgeLabel();
+  }
+
+  const LIVE_QA_PROMPTS = ["Catch me up", "Decisions so far?", "Action items so far?"];
+
+  function renderLiveChatMessagesHtml() {
+    if (!state.liveChatMessages.length) {
+      return `
+        <div class="live-qa-empty">
+          <div class="dim" style="font-size:12px;">Ask about the live transcript, scratchpad, screenshots, or folder docs.</div>
+          <div class="live-qa-chips">
+            ${LIVE_QA_PROMPTS.map((p) => `<button class="qa-chip" type="button" data-live-prompt="${esc(p)}">${esc(p)}</button>`).join("")}
+          </div>
+        </div>
+      `;
+    }
+    return state.liveChatMessages.map(renderChatMessageHtml).join("");
+  }
+
+  function bindLiveQaChips(container) {
+    if (!container) return;
+    container.querySelectorAll("[data-live-prompt]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        sendLiveQuestion(btn.dataset.livePrompt || "");
+      });
+    });
+  }
+
+  function setLiveSideTab(tab) {
+    const next = tab === "qa" ? "qa" : "summary";
+    state.liveSideTab = next;
+    const isQa = next === "qa";
+    document.querySelectorAll("[data-live-side-tab]").forEach((btn) => {
+      const active = btn.dataset.liveSideTab === next;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    const sumPane = document.getElementById("liveSummaryPane");
+    const qaPane = document.getElementById("liveQaPane");
+    const sumAct = document.getElementById("liveSummaryActions");
+    const qaAct = document.getElementById("liveQaActions");
+    if (sumPane) sumPane.classList.toggle("hidden", isQa);
+    if (qaPane) qaPane.classList.toggle("hidden", !isQa);
+    if (sumAct) sumAct.classList.toggle("hidden", isQa);
+    if (qaAct) qaAct.classList.toggle("hidden", !isQa);
+    if (isQa) {
+      const scroller = document.getElementById("liveChatMessages");
+      if (scroller && state.liveChatMessages.length) scroller.scrollTop = scroller.scrollHeight;
+    }
+  }
+
+  function updateLiveQaDom() {
+    const scroller = document.getElementById("liveChatMessages");
+    const clearBtn = document.getElementById("btnClearLiveChat");
+    const askBtn = document.getElementById("btnLiveAsk");
+    if (scroller) {
+      scroller.innerHTML = renderLiveChatMessagesHtml();
+      bindLiveQaChips(scroller);
+      if (state.liveChatMessages.length) scroller.scrollTop = scroller.scrollHeight;
+    }
+    if (clearBtn) clearBtn.disabled = !state.liveChatMessages.length || state.liveChatPending;
+    if (askBtn) {
+      askBtn.disabled = state.liveChatPending;
+      askBtn.textContent = state.liveChatPending ? "…" : "Ask";
+    }
+  }
+
+  async function sendLiveQuestion(rawQuestion) {
+    const q = String(rawQuestion || "").trim();
+    if (!q || state.liveChatPending) return;
+    const history = state.liveChatMessages
+      .filter((m) => (m.role === "user" || m.role === "assistant") && String(m.content || "").trim())
+      .slice(-8)
+      .map((m) => ({ role: m.role, content: String(m.content || "") }));
+    const input = document.getElementById("liveChatInput");
+    if (input) input.value = "";
+    const epoch = state.liveChatEpoch;
+    state.liveChatMessages.push({
+      id: `live-user-${Date.now()}`,
+      role: "user",
+      content: q,
+      sources: [],
+    });
+    state.liveChatPending = true;
+    state.streamingLiveChatEl = null;
+    updateLiveQaDom();
+
+    const folderId = state.activeMeeting ? (state.activeMeeting.folder_id || null) : (state.draftFolderId || null);
+    const res = await callApi("ask_live", q, history, folderId);
+    if (epoch !== state.liveChatEpoch) return;
+
+    const streamedText = state.streamingLiveChatEl ? state.streamingLiveChatEl.text : "";
+    state.liveChatPending = false;
+    state.streamingLiveChatEl = null;
+    if (!res.ok) {
+      toast(res.error || "Ask AI failed", "err");
+    } else {
+      state.liveChatMessages.push({
+        id: res.message_id || `live-asst-${Date.now()}`,
+        role: "assistant",
+        content: typeof res.answer === "string" ? res.answer : streamedText,
+        sources: Array.isArray(res.sources) ? res.sources : [],
+      });
+    }
+    updateLiveQaDom();
   }
 
   // ==================== FOLDERS VIEW ====================
@@ -3120,6 +3275,10 @@
         state.activeMeeting = null;
         state.scratchpadDraft = "";
         state.liveImages = [];
+        state.liveChatMessages = [];
+        state.liveChatPending = false;
+        state.liveChatEpoch += 1;
+        state.streamingLiveChatEl = null;
         syncSidebarStatus();
         toast(`Meeting finalized: ${m && m.title ? m.title : "Saved"}`, "ok", 3500);
         refreshMeetings().then(() => {
@@ -3209,6 +3368,35 @@
         }
         scroller.scrollTop = scroller.scrollHeight;
         if (evt.done) state.streamingChatEl = null;
+        break;
+      }
+      case "live_chat_chunk": {
+        if (!state.liveChatPending && !state.streamingLiveChatEl) break;
+        const scroller = document.getElementById("liveChatMessages");
+        if (!scroller) {
+          if (evt.done) state.streamingLiveChatEl = null;
+          break;
+        }
+        const delta = evt.delta ?? evt.chunk ?? evt.text ?? "";
+        if (!state.streamingLiveChatEl) {
+          if (evt.done && !delta) break;
+          const empty = scroller.querySelector(".live-qa-empty");
+          if (empty) empty.remove();
+          const el = document.createElement("div");
+          el.className = "chat-msg assistant";
+          if (evt.message_id) el.dataset.msgId = String(evt.message_id);
+          el.innerHTML = `<div class="md-body"></div>`;
+          scroller.appendChild(el);
+          state.streamingLiveChatEl = { el, text: "", messageId: evt.message_id || "" };
+        } else if (evt.message_id && state.streamingLiveChatEl.messageId && evt.message_id !== state.streamingLiveChatEl.messageId) {
+          break;
+        }
+        if (delta) {
+          state.streamingLiveChatEl.text += String(delta);
+          state.streamingLiveChatEl.el.querySelector(".md-body").innerHTML = renderMarkdown(state.streamingLiveChatEl.text);
+          scroller.scrollTop = scroller.scrollHeight;
+        }
+        if (evt.done) state.streamingLiveChatEl = null;
         break;
       }
       default:

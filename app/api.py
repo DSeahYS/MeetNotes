@@ -17,7 +17,7 @@ from app.context_builder import build_folder_context, is_probably_binary
 from app.db import Database, slugify_name
 from app.models import ContextDoc, MeetingImage, SegmentKind, utc_now_iso
 from app.ollama_client import OllamaClient, encode_image_for_ollama
-from app.session import SessionController, render_meeting_markdown
+from app.session import SessionController, format_transcript_text, render_meeting_markdown
 from app.templates_store import TemplatesStore
 from app.transcriber import Transcriber
 from app.win_native import (
@@ -526,6 +526,112 @@ class MeetNotesAPI:
         try:
             self._db.clear_folder_chat(folder_id)
             return _ok()
+        except Exception as exc:
+            return _err(exc)
+
+    def ask_live(
+        self,
+        question: str,
+        history: list[dict[str, str]] | None = None,
+        folder_id: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            q = (question or "").strip()
+            if not q:
+                return _err("Question cannot be empty")
+
+            active = self._session.get_active_meeting()
+            settings = self._db.get_settings()
+            transcript_text = ""
+            scratchpad_md = ""
+            images_b64: list[str] = []
+            sources: list[str] = []
+            exclude_meeting_id: str | None = None
+
+            if active is not None:
+                exclude_meeting_id = active.id
+                transcript_text = format_transcript_text(self._db.list_segments(active.id))
+                if transcript_text:
+                    sources.append("live-transcript")
+                scratchpad_md = active.scratchpad_md or ""
+                if scratchpad_md.strip():
+                    sources.append("scratchpad")
+                for img in reversed(self._db.list_meeting_images(active.id)):
+                    path = Path(img.disk_path)
+                    if not path.is_file():
+                        continue
+                    b64 = encode_image_for_ollama(path)
+                    if b64:
+                        images_b64.append(b64)
+                    if len(images_b64) >= 3:
+                        break
+                images_b64.reverse()
+                if images_b64:
+                    sources.append(f"screenshots:{len(images_b64)}")
+                effective_folder_id = active.folder_id
+            else:
+                effective_folder_id = (folder_id or "").strip() or None
+
+            glossary_text = ""
+            bundle = None
+            if effective_folder_id:
+                folder = self._db.get_folder(effective_folder_id, sync_disk=True)
+                if folder is not None:
+                    glossary_text = folder.glossary_text
+                    docs = self._db.list_context_docs(folder.id, sync_disk=False)
+                    meetings = self._db.list_meetings(folder_id=folder.id)
+                    bundle = build_folder_context(
+                        folder,
+                        docs,
+                        meetings,
+                        settings.num_ctx,
+                        active_meeting_id=exclude_meeting_id,
+                    )
+                    sources.extend(bundle.sources)
+
+            clean_history: list[dict[str, str]] = []
+            if isinstance(history, list):
+                for item in history:
+                    if isinstance(item, dict):
+                        role = str(item.get("role") or "").strip().lower()
+                        content = str(item.get("content") or "")
+                        if role in ("user", "assistant") and content.strip():
+                            clean_history.append({"role": role, "content": content})
+                clean_history = clean_history[-8:]
+
+            message_id = str(uuid.uuid4())
+
+            def _on_chunk(delta: str) -> None:
+                self._emit(
+                    {
+                        "type": "live_chat_chunk",
+                        "message_id": message_id,
+                        "delta": delta,
+                        "done": False,
+                    }
+                )
+
+            answer = self._ollama.ask_live(
+                transcript_text=transcript_text,
+                scratchpad_md=scratchpad_md,
+                glossary_text=glossary_text,
+                context_bundle=bundle,
+                history=clean_history,
+                question=q,
+                images_b64=images_b64 or None,
+                on_chunk=_on_chunk,
+                model=settings.ollama_model,
+                num_ctx=settings.num_ctx,
+            )
+            self._emit(
+                {
+                    "type": "live_chat_chunk",
+                    "message_id": message_id,
+                    "delta": "",
+                    "done": True,
+                }
+            )
+            return _ok(answer=answer, sources=sources, message_id=message_id)
         except Exception as exc:
             return _err(exc)
 

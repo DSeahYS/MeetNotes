@@ -88,6 +88,26 @@ def _format_system_context(glossary_text: str, context_bundle: ContextBundle | N
     return "\n\n".join(parts)
 
 
+def _trim_oldest_lines(text: str, max_chars: int) -> str:
+    cleaned = (text or "").strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    marker = "...[earlier lines trimmed]...\n"
+    budget = max(64, max_chars - len(marker))
+    kept: list[str] = []
+    used = 0
+    for line in reversed(cleaned.splitlines()):
+        cost = len(line) + (1 if kept else 0)
+        if kept and used + cost > budget:
+            break
+        if not kept and len(line) > budget:
+            return marker + line[-budget:]
+        kept.append(line)
+        used += cost
+    kept.reverse()
+    return marker + "\n".join(kept)
+
+
 class OllamaClient:
     def __init__(
         self,
@@ -549,4 +569,67 @@ class OllamaClient:
             stream=on_chunk is not None,
             on_chunk=on_chunk,
             timeout=180.0,
+        )
+
+    def ask_live(
+        self,
+        *,
+        transcript_text: str,
+        scratchpad_md: str,
+        glossary_text: str = "",
+        context_bundle: ContextBundle | None = None,
+        history: Sequence[dict[str, str]] = (),
+        question: str,
+        images_b64: Sequence[str] | None = None,
+        on_chunk: Callable[[str], None] | None = None,
+        model: str | None = None,
+        num_ctx: int | None = None,
+    ) -> str:
+        imgs = [b for b in (images_b64 or []) if b][-3:]
+        extra = (
+            "You are a concise, grounded AI assistant answering questions during an ongoing meeting. "
+            "Use the live transcript, scratchpad notes, attached screenshots (if any), and folder context "
+            "(glossary, context docs, and prior meeting summaries) provided to you. "
+            "Keep answers brief and directly useful in real time. "
+            "If something has not been mentioned or is not covered in the available context, say so plainly."
+        )
+        if imgs:
+            extra += (
+                " Screenshot images from the meeting are attached; reference relevant visible text, "
+                "numbers, charts, or UI details when helpful."
+            )
+        system_prompt = _format_system_context(glossary_text, context_bundle, extra)
+
+        messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        valid_history: list[dict[str, str]] = []
+        for msg in history:
+            role = str(msg.get("role") or "").strip().lower()
+            content = str(msg.get("content") or "").strip()
+            if role in ("user", "assistant") and content:
+                valid_history.append({"role": role, "content": content})
+        messages.extend(valid_history[-8:])
+
+        user_parts: list[str] = []
+        trimmed_scratchpad = _trim_oldest_lines(scratchpad_md, 8000)
+        trimmed_transcript = _trim_oldest_lines(transcript_text, 24000)
+        if trimmed_scratchpad:
+            user_parts.append(f"Scratchpad notes:\n{trimmed_scratchpad}")
+        if trimmed_transcript:
+            user_parts.append(f"Live transcript so far:\n{trimmed_transcript}")
+        if user_parts:
+            user_parts.append(f"Question:\n{question.strip()}")
+            user_content = "\n\n".join(user_parts)
+        else:
+            user_content = question.strip()
+        messages.append({"role": "user", "content": user_content})
+
+        return self.chat(
+            messages,
+            model=model,
+            num_ctx=num_ctx,
+            think=False,
+            stream=True,
+            on_chunk=on_chunk,
+            timeout=180.0,
+            images_b64=imgs or None,
         )
