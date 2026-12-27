@@ -783,8 +783,21 @@
   function segmentHtml(seg) {
     const kind = normKind(seg.kind);
     const ts = fmtTimer(seg.start_s);
-    const isScreenshot = String(seg.speaker || "").toLowerCase() === "screenshot";
+    const spkLow = String(seg.speaker || "").toLowerCase();
+    const isScreenshot = spkLow === "screenshot";
+    const isNote = spkLow === "note";
     if (kind === "BOOKMARK") {
+      if (isNote) {
+        return `
+          <div class="segment-card note" data-seg-id="${esc(seg.id)}">
+            <div class="segment-meta">
+              <span class="badge badge-note">Note</span>
+              <span class="mono dim">${ts}</span>
+            </div>
+            <p class="segment-text">${esc(seg.text || "")}</p>
+          </div>
+        `;
+      }
       if (isScreenshot) {
         return `
           <div class="segment-card screenshot" data-seg-id="${esc(seg.id)}">
@@ -992,10 +1005,11 @@
               <h3 class="card-title">Scratchpad</h3>
               <div class="row">
                 <span class="dim" id="scratchpadStatus" style="font-size:11.5px">${state.activeMeeting ? "Auto-saves" : "Draft"}</span>
+                <button class="btn btn-secondary btn-xs" id="btnLivePostNote" type="button" title="Post note to live timeline with timestamp (Ctrl+Enter)" ${!isRec && !isPaused ? "disabled" : ""}>Post Note</button>
                 <button class="btn btn-secondary btn-xs" id="btnLiveAddImage" type="button">+ Image</button>
               </div>
             </div>
-            <textarea class="textarea scratchpad-box" id="liveScratchpad" placeholder="Jot rough bullets, key names, or decisions here. Your notes are auto-saved and merged with priority into the final meeting minutes.">${esc(state.scratchpadDraft)}</textarea>
+            <textarea class="textarea scratchpad-box" id="liveScratchpad" placeholder="Jot running notes or live context (Ctrl+Enter posts a timestamped Note into the timeline for summaries &amp; Q&amp;A).">${esc(state.scratchpadDraft)}</textarea>
             <div id="liveImagesStrip" class="img-strip-wrap">${imagesStripHtml(currentLiveImages(), {
               emptyText: "Tip: Paste screenshots (Ctrl+V) here—live summaries & final minutes read them locally.",
             })}</div>
@@ -1152,6 +1166,46 @@
     });
 
     const sp = root.querySelector("#liveScratchpad");
+    const postScratchpadNote = async () => {
+      if (!state.activeMeeting || (state.sessionState !== "RECORDING" && state.sessionState !== "PAUSED")) {
+        toast("Start a meeting to post timestamped notes", "err", 2200);
+        return;
+      }
+      const start = sp.selectionStart ?? 0;
+      const end = sp.selectionEnd ?? 0;
+      const hasSel = end > start;
+      const rawText = hasSel ? sp.value.slice(start, end) : sp.value;
+      const noteText = rawText.trim();
+      if (!noteText) {
+        toast("Type a note first", "err", 1600);
+        return;
+      }
+      const postBtn = document.getElementById("btnLivePostNote");
+      if (postBtn) postBtn.disabled = true;
+      const res = await callApi("add_note", noteText);
+      if (postBtn) postBtn.disabled = state.sessionState !== "RECORDING" && state.sessionState !== "PAUSED";
+      if (!res.ok) {
+        toast(res.error || "Could not post note", "err");
+        return;
+      }
+      if (res.segment) upsertSegment(res.segment);
+      const remaining = hasSel ? (sp.value.slice(0, start) + sp.value.slice(end)).replace(/^\n+/, "") : "";
+      sp.value = remaining;
+      state.scratchpadDraft = remaining;
+      scheduleScratchpadSave();
+      const st = document.getElementById("scratchpadStatus");
+      if (st) st.textContent = "Posted";
+      toast("Note posted to timeline", "ok", 1600);
+      sp.focus();
+    };
+    const postNoteBtn = root.querySelector("#btnLivePostNote");
+    if (postNoteBtn) postNoteBtn.addEventListener("click", postScratchpadNote);
+    sp.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        postScratchpadNote();
+      }
+    });
     sp.addEventListener("input", () => {
       state.scratchpadDraft = sp.value;
       scheduleScratchpadSave();
@@ -2334,11 +2388,13 @@
                 ${segs.length
                   ? segs.map((seg) => {
                       const kind = normKind(seg.kind);
-                      const isScreenshot = String(seg.speaker || "").toLowerCase() === "screenshot";
+                      const spkLow = String(seg.speaker || "").toLowerCase();
+                      const isScreenshot = spkLow === "screenshot";
+                      const isNote = spkLow === "note";
                       const isEditing = state.editingSegmentId === seg.id;
-                      const isYou = String(seg.speaker || "").toLowerCase() === "you";
-                      const cls = kind === "BOOKMARK" ? (isScreenshot ? "screenshot" : "bookmark") : (isYou ? "you" : "others");
-                      const badgeText = kind === "BOOKMARK" ? (isScreenshot ? "Screenshot" : "Bookmark") : (seg.speaker || "Others");
+                      const isYou = spkLow === "you";
+                      const cls = kind === "BOOKMARK" ? (isScreenshot ? "screenshot" : (isNote ? "note" : "bookmark")) : (isYou ? "you" : "others");
+                      const badgeText = kind === "BOOKMARK" ? (isScreenshot ? "Screenshot" : (isNote ? "Note" : "Bookmark")) : (seg.speaker || "Others");
                       if (isEditing) {
                         return `
                           <div class="segment-card ${cls}">

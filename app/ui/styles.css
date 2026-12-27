@@ -616,6 +616,12 @@ input[type="range"] {
   color: var(--screenshot);
 }
 
+.badge-note {
+  background: rgba(52, 211, 153, 0.14);
+  border-color: rgba(52, 211, 153, 0.38);
+  color: #34d399;
+}
+
 .badge-ok {
   background: var(--ok-soft);
   border-color: rgba(74, 222, 128, 0.32);
@@ -876,6 +882,11 @@ input[type="range"] {
   background: rgba(45, 212, 191, 0.06);
   border-color: rgba(45, 212, 191, 0.28);
   border-left-color: var(--screenshot);
+}
+.segment-card.note {
+  background: rgba(52, 211, 153, 0.06);
+  border-color: rgba(52, 211, 153, 0.28);
+  border-left-color: #34d399;
 }
 .segment-card.provisional {
   opacity: 0.72;

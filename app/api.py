@@ -694,6 +694,13 @@ class MeetNotesAPI:
         except Exception as exc:
             return _err(exc)
 
+    def add_note(self, text: str) -> dict[str, Any]:
+        try:
+            seg = self._session.add_note(text)
+            return _ok(segment=seg.model_dump(mode="json"))
+        except Exception as exc:
+            return _err(exc)
+
     def trigger_live_summary(self) -> dict[str, Any]:
         try:
             summary = self._session.trigger_live_summary(force=True)

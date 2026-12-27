@@ -38,8 +38,18 @@ def format_transcript_text(segments: list[TranscriptSegment]) -> str:
     for seg in segments:
         ts = format_timestamp(seg.start_s)
         if seg.kind == SegmentKind.BOOKMARK:
-            label = seg.text.strip() or "Moment bookmarked"
-            lines.append(f"[{ts}] [BOOKMARK] {label}")
+            spk = (seg.speaker or "").strip().lower()
+            if spk == "note":
+                tag = "NOTE"
+                fallback = "Note"
+            elif spk == "screenshot":
+                tag = "SCREENSHOT"
+                fallback = "Screenshot attached"
+            else:
+                tag = "BOOKMARK"
+                fallback = "Moment bookmarked"
+            label = seg.text.strip() or fallback
+            lines.append(f"[{ts}] [{tag}] {label}")
         else:
             lines.append(f"[{ts}] {seg.speaker}: {seg.text.strip()}")
     return "\n".join(lines)
@@ -390,6 +400,27 @@ class SessionController:
             end_s=elapsed,
             speaker="Bookmark",
             text=(label or "").strip() or "Moment bookmarked",
+            is_provisional=False,
+        )
+        self._emit({"type": "transcript_segment", "segment": seg.model_dump(mode="json")})
+        return seg
+
+    def add_note(self, text: str) -> TranscriptSegment:
+        body = (text or "").strip()
+        if not body:
+            raise ValueError("Note text cannot be empty")
+        with self._lock:
+            if self._state not in (SessionState.RECORDING, SessionState.PAUSED) or self._active_meeting is None:
+                raise RuntimeError("Start a meeting to post timestamped notes to the timeline")
+            meeting_id = self._active_meeting.id
+            elapsed = self.get_elapsed_s()
+        seg = self.db.add_segment(
+            meeting_id,
+            kind=SegmentKind.BOOKMARK,
+            start_s=elapsed,
+            end_s=elapsed,
+            speaker="Note",
+            text=body,
             is_provisional=False,
         )
         self._emit({"type": "transcript_segment", "segment": seg.model_dump(mode="json")})
