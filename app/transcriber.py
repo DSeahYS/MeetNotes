@@ -19,7 +19,7 @@ class Transcriber:
         compute_type: str = "float16",
         vad_enabled: bool = True,
         vad_threshold: float = 0.5,
-        silence_rms_threshold: float = 0.004,
+        silence_rms_threshold: float = 0.001,
     ) -> None:
         self.model_name = model_name or "turbo"
         self.requested_device = device or "cuda"

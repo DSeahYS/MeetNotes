@@ -135,6 +135,8 @@ class MeetNotesAPI:
                     self._desktop.apply_overlay_stealth(updated.overlay_stealth)
                 if updated.overlay_enabled != old.overlay_enabled:
                     self._desktop.toggle_overlay(updated.overlay_enabled)
+            if updated.mic_gain != old.mic_gain:
+                self._session.set_mic_gain(updated.mic_gain)
             if (
                 updated.mic_device_index != old.mic_device_index
                 or updated.loopback_device_index != old.loopback_device_index

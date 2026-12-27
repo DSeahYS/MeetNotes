@@ -112,6 +112,7 @@ class ChatMessage(BaseModel):
 class AppSettings(BaseModel):
     mic_device_index: int | None = None
     loopback_device_index: int | None = None
+    mic_gain: float = 1.0
     ollama_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "qwen3.5:9b"
     num_ctx: int = 16384

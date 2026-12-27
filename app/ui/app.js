@@ -596,6 +596,7 @@
           <div class="meter-row">
             <div class="meter"><div class="meter-fill you" id="micMeterFill" style="width:${Math.round(state.audioLevels.mic * 100)}%"></div></div>
             <span class="meter-pct" id="micMeterPct">${Math.round(state.audioLevels.mic * 100)}%</span>
+            <button class="btn btn-ghost btn-xs mono" id="btnMicGainCycle" type="button" title="Click to boost mic gain (1x → 2x → 4x → 6x → 8x)" style="padding:1px 5px;font-size:10.5px;">${Number(state.settings.mic_gain ?? 1).toFixed(1).replace(/\.0$/, "")}x</button>
           </div>
         </div>
 
@@ -733,6 +734,22 @@
       else toast(res.error || "Failed to update loopback", "err");
     });
 
+    const gainBtn = root.querySelector("#btnMicGainCycle");
+    if (gainBtn) {
+      gainBtn.addEventListener("click", async () => {
+        const steps = [1, 2, 4, 6, 8];
+        const cur = Number(state.settings.mic_gain ?? 1);
+        const next = steps.find((v) => v > cur + 0.01) ?? steps[0];
+        const res = await callApi("update_settings", { mic_gain: next });
+        if (res.ok && res.settings) {
+          state.settings = res.settings;
+          gainBtn.textContent = `${next}x`;
+          toast(`Mic gain: ${next}x`, "ok", 1400);
+        } else {
+          toast(res.error || "Failed to update mic gain", "err");
+        }
+      });
+    }
     const testMicBtn = root.querySelector("#btnTestMic");
     if (testMicBtn) {
       testMicBtn.addEventListener("click", async () => {
@@ -2357,6 +2374,10 @@
               <label class="field-label" for="setVadThreshold">VAD Threshold <span class="mono dim" id="setVadVal">${vadThreshold.toFixed(2)}</span></label>
               <input type="range" id="setVadThreshold" min="0.1" max="0.9" step="0.05" value="${vadThreshold}" style="margin-top:8px;">
             </div>
+            <div class="field">
+              <label class="field-label" for="setMicGain">Mic Gain Boost <span class="mono dim" id="setMicGainVal">${Number(s.mic_gain ?? 1).toFixed(1)}x</span></label>
+              <input type="range" id="setMicGain" min="0.5" max="10" step="0.5" value="${Number(s.mic_gain ?? 1)}" style="margin-top:8px;">
+            </div>
           </div>
         </div>
 
@@ -2518,6 +2539,12 @@
       root.querySelector("#setVadVal").textContent = Number(vadSlider.value).toFixed(2);
     });
     vadSlider.addEventListener("change", () => patchSetting({ vad_threshold: Number(vadSlider.value) }, "VAD threshold saved"));
+
+    const gainSlider = root.querySelector("#setMicGain");
+    gainSlider.addEventListener("input", () => {
+      root.querySelector("#setMicGainVal").textContent = `${Number(gainSlider.value).toFixed(1)}x`;
+    });
+    gainSlider.addEventListener("change", () => patchSetting({ mic_gain: Number(gainSlider.value) }, "Mic gain saved"));
 
     bindStr("#setOllamaUrl", "ollama_url");
     bindStr("#setOllamaModel", "ollama_model");

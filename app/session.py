@@ -188,12 +188,20 @@ class SessionController:
         mon = AudioLevelMonitor(
             mic_device_index=settings.mic_device_index,
             loopback_device_index=settings.loopback_device_index,
+            mic_gain=settings.mic_gain,
             on_levels=lambda lv: self._emit({"type": "audio_levels", "mic": lv["mic"], "loopback": lv["loopback"]}),
         )
         mon.start()
         with self._lock:
             self._monitor = mon
         return True
+
+    def set_mic_gain(self, gain: float) -> None:
+        with self._lock:
+            if self._capture is not None and hasattr(self._capture, "set_mic_gain"):
+                self._capture.set_mic_gain(gain)
+            if self._monitor is not None:
+                self._monitor.set_mic_gain(gain)
 
     def restart_audio_monitor_if_active(self) -> None:
         if self.is_monitoring():
@@ -273,6 +281,7 @@ class SessionController:
                 mic_device_index=settings.mic_device_index,
                 loopback_device_index=settings.loopback_device_index,
                 chunk_seconds=settings.chunk_seconds,
+                mic_gain=settings.mic_gain,
             )
             try:
                 capture.start()

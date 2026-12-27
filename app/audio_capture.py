@@ -186,12 +186,14 @@ class AudioCapture:
         mic_device_index: int | None = None,
         loopback_device_index: int | None = None,
         chunk_seconds: float = 4.0,
+        mic_gain: float = 1.0,
     ) -> None:
         self.wav_path = Path(wav_path)
         self.chunk_queue = chunk_queue
         self.mic_device_index = mic_device_index
         self.loopback_device_index = loopback_device_index
         self.chunk_samples = max(TARGET_RATE, int(float(chunk_seconds) * TARGET_RATE))
+        self._mic_gain = max(0.5, min(10.0, float(mic_gain)))
 
         self._stop_event = threading.Event()
         self._paused = False
@@ -210,6 +212,10 @@ class AudioCapture:
         self._active_elapsed_s = 0.0
         self._last_tick = 0.0
         self.errors: list[str] = []
+
+    def set_mic_gain(self, gain: float) -> None:
+        with self._state_lock:
+            self._mic_gain = max(0.5, min(10.0, float(gain)))
 
     def get_levels(self) -> dict[str, float]:
         with self._state_lock:
@@ -298,6 +304,11 @@ class AudioCapture:
                 mono = resample_to_16k_mono(raw, rate, channels)
                 if mono.size == 0:
                     continue
+                if speaker == "You":
+                    with self._state_lock:
+                        gain = self._mic_gain
+                    if gain != 1.0:
+                        mono = np.clip(mono * gain, -1.0, 1.0).astype(np.float32, copy=False)
                 self._set_level(speaker, compute_rms(mono))
                 wav_buf.push(mono)
                 if pending_len == 0:
@@ -444,10 +455,12 @@ class AudioLevelMonitor:
         *,
         mic_device_index: int | None = None,
         loopback_device_index: int | None = None,
+        mic_gain: float = 1.0,
         on_levels: Any = None,
     ) -> None:
         self.mic_device_index = mic_device_index
         self.loopback_device_index = loopback_device_index
+        self._mic_gain = max(0.5, min(10.0, float(mic_gain)))
         self._on_levels = on_levels
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
@@ -455,6 +468,10 @@ class AudioLevelMonitor:
         self._threads: list[threading.Thread] = []
         self._mic_level = 0.0
         self._loop_level = 0.0
+
+    def set_mic_gain(self, gain: float) -> None:
+        with self._lock:
+            self._mic_gain = max(0.5, min(10.0, float(gain)))
 
     def is_running(self) -> bool:
         return bool(self._threads) and not self._stop_event.is_set()
@@ -494,6 +511,11 @@ class AudioLevelMonitor:
                     break
                 mono = resample_to_16k_mono(raw, rate, channels)
                 if mono.size:
+                    if kind == "mic":
+                        with self._lock:
+                            gain = self._mic_gain
+                        if gain != 1.0:
+                            mono = np.clip(mono * gain, -1.0, 1.0).astype(np.float32, copy=False)
                     self._set_level(kind, compute_rms(mono))
         except Exception:
             pass
