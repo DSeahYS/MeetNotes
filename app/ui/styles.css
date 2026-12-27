@@ -206,6 +206,22 @@ textarea:focus-visible {
   border-top: 1px solid var(--border);
 }
 
+.sidebar-credit {
+  background: transparent;
+  border: none;
+  padding: 2px 4px;
+  color: var(--text-dim);
+  font-size: 10.5px;
+  text-align: center;
+  cursor: pointer;
+  border-radius: 4px;
+  transition: color 120ms ease;
+}
+
+.sidebar-credit:hover {
+  color: var(--accent);
+}
+
 .status-pill {
   background: var(--bg);
   border: 1px solid var(--border);

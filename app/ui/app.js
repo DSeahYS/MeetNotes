@@ -2467,7 +2467,7 @@
           ` : `<div class="dim" style="font-size:12.5px;">No templates loaded.</div>`}
         </div>
 
-        <div class="card">
+        <div class="card" id="aboutCard">
           <div class="card-header">
             <h3 class="card-title">About</h3>
             <span class="dim tnum" style="font-size:12px;">v1.0 · MIT License</span>
@@ -2799,6 +2799,16 @@
       btn.addEventListener("click", () => switchView(btn.dataset.view));
     });
     document.getElementById("sidebarOverlayBtn").addEventListener("click", toggleOverlay);
+    const creditBtn = document.getElementById("sidebarCreditBtn");
+    if (creditBtn) {
+      creditBtn.addEventListener("click", () => {
+        switchView("settings");
+        window.requestAnimationFrame(() => {
+          const about = document.getElementById("aboutCard");
+          if (about) about.scrollIntoView({ behavior: "smooth", block: "end" });
+        });
+      });
+    }
 
     document.addEventListener("click", (e) => {
       const pop = document.getElementById("contextPopover");
