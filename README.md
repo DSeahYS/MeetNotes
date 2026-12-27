@@ -2,6 +2,24 @@
 
 A local Windows desktop meeting recorder, live transcriber, and notes app built with Python, `pywebview` (Edge WebView2), `faster-whisper`, and Ollama. No cloud services, no meeting bots, and no browser tabs.
 
+![MeetNotes live transcription, rolling summary, and scratchpad](docs/screenshots/live-view.png)
+
+## Screenshots
+
+### Floating overlay (with screen-share stealth toggle)
+
+![MeetNotes floating overlay expanded with live summary](docs/screenshots/floating-overlay.png)
+
+### Workspace views
+
+| Meeting Folders & shared context | Final minutes & quick exports |
+| --- | --- |
+| ![Meeting Folders view](docs/screenshots/folders-view.png) | ![History and final minutes view](docs/screenshots/history-view.png) |
+
+| Local Ollama & Whisper models | Settings & overlay controls |
+| --- | --- |
+| ![Models view](docs/screenshots/models-view.png) | ![Settings view](docs/screenshots/settings-view.png) |
+
 ## Features
 
 - Dual-track Windows audio capture via `PyAudioWPatch` (microphone as `You`, WASAPI loopback as `Others`) saved to 16 kHz stereo WAV.
