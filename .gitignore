@@ -1,0 +1,14 @@
+.venv/
+data/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.db
+*.db-wal
+*.db-shm
+*.wav
+*.log
+*.lnk
+.env
+.vscode/
+.idea/

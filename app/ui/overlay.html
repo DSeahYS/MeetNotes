@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MeetNotes Overlay</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="overlay-body">
+  <div class="overlay-shell" id="overlayShell">
+    <div class="overlay-bar">
+      <div class="overlay-drag" id="overlayDrag" title="Drag overlay">
+        <span class="drag-grip" aria-hidden="true">
+          <svg viewBox="0 0 12 16" width="10" height="14" fill="currentColor">
+            <circle cx="3" cy="3" r="1.2"/>
+            <circle cx="9" cy="3" r="1.2"/>
+            <circle cx="3" cy="8" r="1.2"/>
+            <circle cx="9" cy="8" r="1.2"/>
+            <circle cx="3" cy="13" r="1.2"/>
+            <circle cx="9" cy="13" r="1.2"/>
+          </svg>
+        </span>
+        <span class="rec-dot" id="ovRecDot"></span>
+        <span class="ov-timer mono" id="ovTimer">00:00</span>
+      </div>
+
+      <div class="ov-caption" id="ovCaption">
+        <span class="ov-caption-text" id="ovCaptionText">Ready to record</span>
+      </div>
+
+      <div class="ov-actions">
+        <button class="ov-btn ov-summary-toggle" id="ovExpandBtn" type="button" title="Toggle live summary" aria-expanded="false">
+          <span class="ov-summary-label">Summary</span>
+          <span class="ov-update-dot hidden" id="ovUpdateDot"></span>
+          <svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5.5 12l4.5-4.5L14.5 12"/>
+          </svg>
+        </button>
+        <button class="ov-btn ov-bookmark" id="ovBookmarkBtn" type="button" title="Bookmark moment">
+          <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5.5 3.5h9a1 1 0 0 1 1 1V17l-5.5-3.4L4.5 17V4.5a1 1 0 0 1 1-1z"/>
+          </svg>
+        </button>
+        <button class="ov-btn ov-stealth" id="ovStealthBtn" type="button" aria-pressed="false" title="Hide overlay from screen share">
+          <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10 2.5L4 5v4.5c0 3.7 2.6 6.8 6 8 3.4-1.2 6-4.3 6-8V5l-6-2.5z"/>
+            <path class="stealth-check" d="M7.5 10l1.8 1.8 3.4-3.6"/>
+          </svg>
+        </button>
+        <button class="ov-btn" id="ovPauseBtn" type="button" title="Pause / Resume" disabled>
+          <svg id="ovPauseIcon" viewBox="0 0 20 20" width="14" height="14" fill="currentColor">
+            <rect x="5" y="4" width="3.5" height="12" rx="1"/>
+            <rect x="11.5" y="4" width="3.5" height="12" rx="1"/>
+          </svg>
+        </button>
+        <button class="ov-btn ov-stop" id="ovStopBtn" type="button" title="Stop meeting" disabled>
+          <svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor">
+            <rect x="5" y="5" width="10" height="10" rx="2"/>
+          </svg>
+        </button>
+        <button class="ov-btn" id="ovOpenBtn" type="button" title="Open MeetNotes">
+          <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 4H4.5A1.5 1.5 0 0 0 3 5.5v10A1.5 1.5 0 0 0 4.5 17h10a1.5 1.5 0 0 0 1.5-1.5V12"/>
+            <path d="M11 3h6v6M17 3l-7 7"/>
+          </svg>
+        </button>
+        <button class="ov-btn" id="ovCloseBtn" type="button" title="Hide overlay">
+          <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="ov-drawer hidden" id="ovDrawer">
+      <div class="ov-drawer-header">Live summary</div>
+      <ul class="ov-bullets" id="ovBullets">
+        <li class="ov-empty">No summary bullets yet.</li>
+      </ul>
+    </div>
+
+    <div class="ov-toast hidden" id="ovToast" role="status"></div>
+  </div>
+
+  <script src="overlay.js"></script>
+</body>
+</html>

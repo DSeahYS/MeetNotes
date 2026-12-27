@@ -1,0 +1,25 @@
+[project]
+name = "meetnotes"
+version = "0.1.0"
+description = "Local Windows desktop meeting notes with Whisper CUDA and Ollama"
+requires-python = ">=3.12"
+dependencies = [
+    "faster-whisper>=1.2.1",
+    "av>=15,<16",
+    "nvidia-cublas-cu12",
+    "nvidia-cuda-runtime-cu12",
+    "PyAudioWPatch>=0.2.12.9",
+    "pywebview>=6.2.1",
+    "pystray>=0.19.5",
+    "pillow>=13.0.0",
+    "httpx>=0.29.0",
+    "pydantic>=2.14.4",
+    "numpy>=2.3.5",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=9.2.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
