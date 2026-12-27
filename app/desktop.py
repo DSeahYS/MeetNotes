@@ -24,7 +24,9 @@ from app.win_native import (
     get_work_area,
     move_window_no_resize,
     resize_window_anchor_bottom,
+    set_app_user_model_id,
     set_window_capture_excluded,
+    set_window_icon,
 )
 
 MAIN_TITLE = "MeetNotes"
@@ -302,10 +304,16 @@ class DesktopApp:
     def _on_main_loaded(self) -> None:
         with self._loaded_lock:
             self._main_loaded = True
+        hwnd = get_window_hwnd(self.main_window, MAIN_TITLE)
+        if hwnd:
+            set_window_icon(hwnd, self.data_dir / "meetnotes.ico")
 
     def _on_overlay_loaded(self) -> None:
         with self._loaded_lock:
             self._overlay_loaded = True
+        hwnd = get_window_hwnd(self.overlay_window, OVERLAY_TITLE)
+        if hwnd:
+            set_window_icon(hwnd, self.data_dir / "meetnotes.ico")
         settings = self.db.get_settings()
         self.reposition_overlay(settings.overlay_position)
         self.apply_overlay_stealth(settings.overlay_stealth)
@@ -350,6 +358,8 @@ class DesktopApp:
                 self._safe_destroy(win)
 
     def run(self) -> None:
+        set_app_user_model_id("DSeahYS.MeetNotes.App")
+        icon_path = ensure_app_icon(self.data_dir / "meetnotes.ico")
         settings = self.db.get_settings()
         ox, oy = _overlay_coords(settings.overlay_position)
         index_url = str((self.ui_dir / "index.html").resolve())
@@ -389,7 +399,7 @@ class DesktopApp:
         self.overlay_window.events.closing += self._on_overlay_closing
         self.overlay_window.events.loaded += self._on_overlay_loaded
 
-        webview.start(self._on_webview_ready, gui="edgechromium", debug=False)
+        webview.start(self._on_webview_ready, gui="edgechromium", debug=False, icon=str(icon_path))
 
 
 def main() -> None:

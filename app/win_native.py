@@ -14,6 +14,15 @@ WDA_EXCLUDEFROMCAPTURE = 0x00000011
 
 WM_HOTKEY = 0x0312
 WM_QUIT = 0x0012
+WM_SETICON = 0x0080
+ICON_SMALL = 0
+ICON_BIG = 1
+IMAGE_ICON = 1
+LR_LOADFROMFILE = 0x0010
+SM_CXICON = 11
+SM_CYICON = 12
+SM_CXSMICON = 49
+SM_CYSMICON = 50
 
 MOD_ALT = 0x0001
 MOD_CONTROL = 0x0002
@@ -74,6 +83,26 @@ def is_windows() -> bool:
 if is_windows():
     _user32 = ctypes.WinDLL("user32", use_last_error=True)
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+
+    _shell32.SetCurrentProcessExplicitAppUserModelID.argtypes = [wintypes.LPCWSTR]
+    _shell32.SetCurrentProcessExplicitAppUserModelID.restype = ctypes.c_long
+
+    _user32.LoadImageW.argtypes = [
+        wintypes.HINSTANCE,
+        wintypes.LPCWSTR,
+        wintypes.UINT,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    _user32.LoadImageW.restype = wintypes.HANDLE
+
+    _user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    _user32.SendMessageW.restype = wintypes.LPARAM
+
+    _user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    _user32.GetSystemMetrics.restype = ctypes.c_int
 
     _user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
     _user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
@@ -145,6 +174,38 @@ if is_windows():
 
 def is_stealth_supported() -> bool:
     return is_windows()
+
+
+def set_app_user_model_id(app_id: str) -> bool:
+    if not is_windows() or not app_id:
+        return False
+    try:
+        return int(_shell32.SetCurrentProcessExplicitAppUserModelID(app_id)) == 0
+    except Exception:
+        return False
+
+
+def set_window_icon(hwnd: int, icon_path: Path) -> bool:
+    if not is_windows() or not hwnd:
+        return False
+    path = Path(icon_path)
+    if not path.is_file():
+        return False
+    try:
+        sm_w = max(16, int(_user32.GetSystemMetrics(SM_CXSMICON) or 16))
+        sm_h = max(16, int(_user32.GetSystemMetrics(SM_CYSMICON) or 16))
+        bg_w = max(32, int(_user32.GetSystemMetrics(SM_CXICON) or 32))
+        bg_h = max(32, int(_user32.GetSystemMetrics(SM_CYICON) or 32))
+        h_small = _user32.LoadImageW(None, str(path), IMAGE_ICON, sm_w, sm_h, LR_LOADFROMFILE)
+        h_big = _user32.LoadImageW(None, str(path), IMAGE_ICON, bg_w, bg_h, LR_LOADFROMFILE)
+        target = wintypes.HWND(int(hwnd))
+        if h_small:
+            _user32.SendMessageW(target, WM_SETICON, ICON_SMALL, wintypes.LPARAM(int(h_small)))
+        if h_big:
+            _user32.SendMessageW(target, WM_SETICON, ICON_BIG, wintypes.LPARAM(int(h_big)))
+        return bool(h_small or h_big)
+    except Exception:
+        return False
 
 
 def set_window_capture_excluded(hwnd: int, excluded: bool) -> tuple[bool, str]:
