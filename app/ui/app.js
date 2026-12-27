@@ -2466,12 +2466,31 @@
             </div>
           ` : `<div class="dim" style="font-size:12.5px;">No templates loaded.</div>`}
         </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">About</h3>
+            <span class="dim tnum" style="font-size:12px;">v1.0 · MIT License</span>
+          </div>
+          <div class="dim" style="font-size:13px;line-height:1.5;">
+            Built by <strong style="color:var(--text);">Dave Seah Yong Sheng</strong> (@DSeahYS). 100% local meeting recorder, live transcriber, and notes workspace.
+          </div>
+          <div class="row-wrap" style="align-items:center;gap:8px;">
+            <span class="mono" style="font-size:12px;color:var(--text);user-select:text;">https://github.com/DSeahYS/MeetNotes</span>
+            <button class="btn btn-secondary btn-xs" id="btnCopyRepoUrl" type="button">Copy URL</button>
+          </div>
+        </div>
       </div>
     `;
 
     root.querySelector("#btnOpenDataFolder").addEventListener("click", async () => {
       const res = await callApi("open_data_folder", "");
       if (!res.ok) toast(res.error || "Could not open folder", "err");
+    });
+    root.querySelector("#btnCopyRepoUrl").addEventListener("click", async () => {
+      const res = await callApi("copy_to_clipboard", "https://github.com/DSeahYS/MeetNotes");
+      if (res.ok) toast("Repository URL copied", "ok", 1800);
+      else toast(res.error || "Copy failed", "err");
     });
 
     const bindNum = (id, key) => {

@@ -74,3 +74,14 @@ Local runtime state lives under `data/` (ignored by git):
 ```powershell
 .venv\Scripts\pytest.exe tests -v
 ```
+
+## Author
+
+Built by **Dave Seah Yong Sheng** ([`@DSeahYS`](https://github.com/DSeahYS)), focused on space systems, autonomous operations, and local-first AI tools in Singapore.
+
+- Repository: [https://github.com/DSeahYS/MeetNotes](https://github.com/DSeahYS/MeetNotes)
+
+## License
+
+MIT License. See [LICENSE](LICENSE).
+
