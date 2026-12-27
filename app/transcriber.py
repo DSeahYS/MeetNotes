@@ -17,6 +17,7 @@ class Transcriber:
         model_name: str = "turbo",
         device: str = "cuda",
         compute_type: str = "float16",
+        language: str = "en",
         vad_enabled: bool = True,
         vad_threshold: float = 0.5,
         silence_rms_threshold: float = 0.001,
@@ -24,6 +25,7 @@ class Transcriber:
         self.model_name = model_name or "turbo"
         self.requested_device = device or "cuda"
         self.requested_compute = compute_type or "float16"
+        self.language = (language or "en").strip().lower()
         self.vad_enabled = bool(vad_enabled)
         self.vad_threshold = float(vad_threshold)
         self.silence_rms_threshold = float(silence_rms_threshold)
@@ -43,6 +45,7 @@ class Transcriber:
         compute_type: str,
         vad_enabled: bool,
         vad_threshold: float,
+        language: str = "en",
     ) -> None:
         with self._lock:
             needs_reload = (
@@ -53,6 +56,7 @@ class Transcriber:
             self.model_name = model_name or "turbo"
             self.requested_device = device or "cuda"
             self.requested_compute = compute_type or "float16"
+            self.language = (language or "en").strip().lower()
             self.vad_enabled = bool(vad_enabled)
             self.vad_threshold = float(vad_threshold)
             if needs_reload and self._model is not None:
@@ -129,8 +133,9 @@ class Transcriber:
                 }
             if prompt:
                 kwargs["initial_prompt"] = prompt
-            if language:
-                kwargs["language"] = language
+            effective_lang = language if language is not None else self.language
+            if effective_lang and effective_lang.lower() != "auto":
+                kwargs["language"] = effective_lang.lower()
 
             segments, _info = model.transcribe(audio, **kwargs)
             parts = [seg.text.strip() for seg in segments if seg.text and seg.text.strip()]

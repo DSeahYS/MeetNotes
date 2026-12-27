@@ -123,6 +123,7 @@ class MeetNotesAPI:
                 compute_type=updated.whisper_compute,
                 vad_enabled=updated.vad_enabled,
                 vad_threshold=updated.vad_threshold,
+                language=updated.whisper_language,
             )
             if updated.launch_on_startup != old.launch_on_startup:
                 set_launch_on_startup(updated.launch_on_startup, self._project_root)

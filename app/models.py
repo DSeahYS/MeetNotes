@@ -119,6 +119,7 @@ class AppSettings(BaseModel):
     whisper_model: str = "turbo"
     whisper_device: str = "cuda"
     whisper_compute: str = "float16"
+    whisper_language: str = "en"
     vad_enabled: bool = True
     vad_threshold: float = 0.5
     summary_interval_s: int = 20

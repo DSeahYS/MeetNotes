@@ -108,6 +108,7 @@ class DesktopApp:
             model_name=settings.whisper_model,
             device=settings.whisper_device,
             compute_type=settings.whisper_compute,
+            language=settings.whisper_language,
             vad_enabled=settings.vad_enabled,
             vad_threshold=settings.vad_threshold,
         )
