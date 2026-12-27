@@ -16,6 +16,8 @@
     draftFolderId: "",
     draftTemplateId: "general",
     scratchpadDraft: "",
+    liveImages: [],
+    draftImages: [],
     audioLevels: { mic: 0, loopback: 0 },
     audioMonitorActive: false,
     audioDevices: { mics: [], loopbacks: [] },
@@ -69,6 +71,285 @@
 
   function normKind(k) {
     return String(k || "SPEECH").toUpperCase();
+  }
+
+  function normalizeMeetingImage(item) {
+    if (!item || typeof item !== "object") return null;
+    const img = item.image && typeof item.image === "object" ? item.image : item;
+    return { ...img, thumb_url: item.thumb_url ?? img.thumb_url ?? "", data_url: item.data_url ?? img.data_url ?? "" };
+  }
+
+  function upsertMeetingImage(list, item) {
+    const norm = normalizeMeetingImage(item);
+    if (!norm) return list;
+    const idx = norm.id ? list.findIndex((i) => i.id === norm.id) : -1;
+    if (idx >= 0) list[idx] = { ...list[idx], ...norm };
+    else list.push(norm);
+    return list;
+  }
+
+  function fileToDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+      reader.onerror = () => reject(reader.error || new Error("Failed to read image"));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function imageFilenameFromFile(file) {
+    if (file && file.name && file.name !== "image.png") return file.name;
+    const rawExt = file && file.type ? String(file.type).split("/")[1] || "png" : "png";
+    const ext = rawExt.replace("jpeg", "jpg").replace(/[^a-z0-9]/gi, "") || "png";
+    return `screenshot.${ext}`;
+  }
+
+  function imageCardHtml(img, confirmKey = "") {
+    const isDraft = Boolean(img.isDraft);
+    const tsLabel = isDraft ? "Draft" : fmtTimer(img.start_s);
+    const src = img.thumb_url || img.data_url || "";
+    const armed = confirmKey ? isArmed(confirmKey) : false;
+    return `
+      <div class="img-card" data-img-id="${esc(img.id)}">
+        <button class="img-thumb-btn" type="button" data-img-zoom="${esc(img.id)}" title="Click to zoom screenshot">
+          <img class="img-thumb" src="${esc(src)}" alt="${esc(img.caption || img.filename || "Screenshot")}">
+        </button>
+        <div class="img-card-meta">
+          <span class="img-ts mono${isDraft ? " draft" : ""}">${esc(tsLabel)}</span>
+          <button class="img-remove${armed ? " armed" : ""}" type="button" data-img-remove="${esc(img.id)}" title="${armed ? "Click again to delete" : "Remove screenshot"}" aria-label="Remove screenshot">${armed ? "Sure?" : "&times;"}</button>
+        </div>
+        <input class="img-caption-input" type="text" data-img-caption="${esc(img.id)}" data-saved-caption="${esc(img.caption || "")}" value="${esc(img.caption || "")}" placeholder="Add caption…" aria-label="Screenshot caption">
+      </div>
+    `;
+  }
+
+  function imagesStripHtml(images, opts = {}) {
+    const list = Array.isArray(images) ? images : [];
+    if (!list.length) {
+      if (opts.emptyText) return `<div class="img-empty-tip">${esc(opts.emptyText)}</div>`;
+      return "";
+    }
+    const cls = opts.grid ? "img-strip img-grid" : "img-strip";
+    return `<div class="${cls}">${list.map((img) => imageCardHtml(img, opts.confirmPrefix ? `${opts.confirmPrefix}-${img.id}` : "")).join("")}</div>`;
+  }
+
+  function bindImageStripEvents(container, images, opts = {}) {
+    if (!container) return;
+    container.querySelectorAll("[data-img-zoom]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const img = images.find((i) => String(i.id) === btn.dataset.imgZoom);
+        if (img) openImageLightbox(img);
+      });
+    });
+
+    container.querySelectorAll("[data-img-caption]").forEach((input) => {
+      const imgId = input.dataset.imgCaption;
+      const saveCaption = async () => {
+        const img = images.find((i) => String(i.id) === imgId);
+        if (!img) return;
+        const val = input.value.trim();
+        const prev = input.dataset.savedCaption ?? "";
+        if (val === prev) return;
+        if (img.isDraft) {
+          img.caption = val;
+          input.dataset.savedCaption = val;
+          return;
+        }
+        input.dataset.savedCaption = val;
+        const res = await callApi("update_meeting_image_caption", img.id, val);
+        if (!res.ok) {
+          input.value = prev;
+          input.dataset.savedCaption = prev;
+          toast(res.error || "Failed to save caption", "err");
+          return;
+        }
+        img.caption = res.image && typeof res.image.caption === "string" ? res.image.caption : val;
+        input.dataset.savedCaption = img.caption;
+      };
+      input.addEventListener("input", () => {
+        const img = images.find((i) => String(i.id) === imgId);
+        if (img && img.isDraft) {
+          img.caption = input.value;
+          input.dataset.savedCaption = input.value;
+        }
+      });
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          input.blur();
+        }
+      });
+      input.addEventListener("blur", saveCaption);
+    });
+
+    container.querySelectorAll("[data-img-remove]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const imgId = btn.dataset.imgRemove;
+        const idx = images.findIndex((i) => String(i.id) === imgId);
+        if (idx < 0) return;
+        const img = images[idx];
+        if (img.isDraft) {
+          images.splice(idx, 1);
+          if (opts.onChange) opts.onChange();
+          return;
+        }
+        if (opts.confirmPrefix) {
+          const key = `${opts.confirmPrefix}-${img.id}`;
+          if (setConfirm(key, () => { if (opts.onChange) opts.onChange(); })) {
+            if (opts.onChange) opts.onChange();
+            return;
+          }
+        }
+        btn.disabled = true;
+        const res = await callApi("delete_meeting_image", img.id);
+        if (!res.ok) {
+          btn.disabled = false;
+          toast(res.error || "Failed to delete screenshot", "err");
+          return;
+        }
+        const liveIdx = images.findIndex((i) => String(i.id) === imgId);
+        if (liveIdx >= 0) images.splice(liveIdx, 1);
+        if (opts.onChange) opts.onChange();
+        toast("Screenshot removed", "ok", 1800);
+      });
+    });
+  }
+
+  async function openImageLightbox(img) {
+    if (!img) return;
+    const isDraft = Boolean(img.isDraft);
+    const tsLabel = isDraft ? "Draft" : fmtTimer(img.start_s);
+    const initialSrc = img.data_url || img.thumb_url || "";
+    const dims = img.width && img.height ? `<span class="mono dim" style="font-size:11.5px">${Number(img.width)}&times;${Number(img.height)}</span>` : "";
+    const captionHtml = img.caption
+      ? `<p class="lightbox-caption">${esc(img.caption)}</p>`
+      : `<p class="lightbox-caption dim">No caption</p>`;
+    openModal(
+      `Screenshot · ${tsLabel}`,
+      `
+        <div class="lightbox-wrap">
+          <img class="lightbox-img" id="lightboxImg" data-img-id="${esc(img.id)}" src="${esc(initialSrc)}" alt="${esc(img.caption || img.filename || "Screenshot")}">
+        </div>
+        <div class="lightbox-meta">
+          <span class="badge badge-screenshot">${esc(tsLabel)}</span>
+          ${dims}
+          ${img.filename ? `<span class="mono dim truncate" style="font-size:11.5px">${esc(img.filename)}</span>` : ""}
+        </div>
+        ${captionHtml}
+      `,
+      `<button class="btn btn-secondary" id="lbCloseBtn" type="button">Close</button>`,
+      async (bd) => {
+        const modalEl = bd.querySelector(".modal");
+        if (modalEl) modalEl.classList.add("modal-lightbox");
+        bd.querySelector("#lbCloseBtn").addEventListener("click", closeModal);
+        if (isDraft || !img.id) return;
+        const res = await callApi("get_meeting_image_data", img.id);
+        const el = document.getElementById("lightboxImg");
+        if (!el || el.dataset.imgId !== String(img.id)) return;
+        if (res.ok && res.data_url) {
+          el.src = res.data_url;
+        } else if (!res.ok) {
+          toast(res.error || "Could not load full-size screenshot", "err");
+        }
+      }
+    );
+  }
+
+  function currentLiveImages() {
+    return state.activeMeeting ? state.liveImages : state.draftImages;
+  }
+
+  function updateLiveImagesDom() {
+    const wrap = document.getElementById("liveImagesStrip");
+    if (!wrap) return;
+    const imgs = currentLiveImages();
+    const active = document.activeElement;
+    const restoreId = active && active.dataset && wrap.contains(active) ? active.dataset.imgCaption : null;
+    const selStart = restoreId ? active.selectionStart : null;
+    const selEnd = restoreId ? active.selectionEnd : null;
+    wrap.innerHTML = imagesStripHtml(imgs, {
+      emptyText: "Tip: Paste screenshots (Ctrl+V) here—live summaries & final minutes read them locally.",
+    });
+    bindImageStripEvents(wrap, imgs, { onChange: updateLiveImagesDom });
+    if (restoreId) {
+      const next = wrap.querySelector(`[data-img-caption="${CSS.escape(String(restoreId))}"]`);
+      if (next) {
+        next.focus();
+        if (selStart !== null && selEnd !== null) next.setSelectionRange(selStart, selEnd);
+      }
+    }
+  }
+
+  async function addLiveImageFromDataUrl(dataUrl, filename = "screenshot.png") {
+    if (!dataUrl) return;
+    if (state.activeMeeting && state.activeMeeting.id) {
+      const meetingId = state.activeMeeting.id;
+      const res = await callApi("add_meeting_image", meetingId, dataUrl, "", filename);
+      if (!res.ok) {
+        toast(res.error || "Failed to add screenshot", "err");
+        return;
+      }
+      if (state.activeMeeting && state.activeMeeting.id === meetingId) {
+        upsertMeetingImage(state.liveImages, { ...(res.image || {}), thumb_url: res.thumb_url || dataUrl });
+        if (res.segment) upsertSegment(res.segment);
+        if (state.view === "live") updateLiveImagesDom();
+      }
+      toast("Screenshot added", "ok", 1800);
+      return;
+    }
+    state.draftImages.push({
+      id: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      isDraft: true,
+      data_url: dataUrl,
+      thumb_url: dataUrl,
+      filename,
+      caption: "",
+      start_s: 0,
+    });
+    if (state.view === "live") updateLiveImagesDom();
+    toast("Draft screenshot attached", "ok", 1800);
+  }
+
+  function pickDraftImagesViaFileInput() {
+    const picker = document.createElement("input");
+    picker.type = "file";
+    picker.accept = "image/*";
+    picker.multiple = true;
+    picker.style.display = "none";
+    document.body.appendChild(picker);
+    picker.addEventListener("change", async () => {
+      const files = Array.from(picker.files || []);
+      picker.remove();
+      for (const file of files) {
+        try {
+          const dataUrl = await fileToDataUrl(file);
+          await addLiveImageFromDataUrl(dataUrl, imageFilenameFromFile(file));
+        } catch (err) {
+          toast(err && err.message ? err.message : "Could not read image", "err");
+        }
+      }
+    });
+    picker.click();
+  }
+
+  async function handleLiveImagePaste(e) {
+    if (state.view !== "live") return;
+    const modal = document.getElementById("modalBackdrop");
+    if (modal && !modal.classList.contains("hidden")) return;
+    const items = e.clipboardData && e.clipboardData.items ? Array.from(e.clipboardData.items) : [];
+    const imageItems = items.filter((it) => it.kind === "file" && /^image\//i.test(it.type || ""));
+    if (!imageItems.length) return;
+    e.preventDefault();
+    for (const item of imageItems) {
+      const file = item.getAsFile();
+      if (!file) continue;
+      try {
+        const dataUrl = await fileToDataUrl(file);
+        await addLiveImageFromDataUrl(dataUrl, imageFilenameFromFile(file));
+      } catch (err) {
+        toast(err && err.message ? err.message : "Could not read pasted image", "err");
+      }
+    }
   }
 
   function fmtTimer(sec) {
@@ -497,7 +778,19 @@
   function segmentHtml(seg) {
     const kind = normKind(seg.kind);
     const ts = fmtTimer(seg.start_s);
+    const isScreenshot = String(seg.speaker || "").toLowerCase() === "screenshot";
     if (kind === "BOOKMARK") {
+      if (isScreenshot) {
+        return `
+          <div class="segment-card screenshot" data-seg-id="${esc(seg.id)}">
+            <div class="segment-meta">
+              <span class="badge badge-screenshot">Screenshot</span>
+              <span class="mono dim">${ts}</span>
+            </div>
+            <p class="segment-text">${esc(seg.text || "Captured screenshot")}</p>
+          </div>
+        `;
+      }
       return `
         <div class="segment-card bookmark" data-seg-id="${esc(seg.id)}">
           <div class="segment-meta">
@@ -677,9 +970,15 @@
           <div class="card" style="flex:1;min-height:240px;">
             <div class="card-header">
               <h3 class="card-title">Scratchpad</h3>
-              <span class="dim" id="scratchpadStatus" style="font-size:11.5px">${state.activeMeeting ? "Auto-saves" : "Draft"}</span>
+              <div class="row">
+                <span class="dim" id="scratchpadStatus" style="font-size:11.5px">${state.activeMeeting ? "Auto-saves" : "Draft"}</span>
+                <button class="btn btn-secondary btn-xs" id="btnLiveAddImage" type="button">+ Image</button>
+              </div>
             </div>
             <textarea class="textarea scratchpad-box" id="liveScratchpad" placeholder="Jot rough bullets, key names, or decisions here. Your notes are auto-saved and merged with priority into the final meeting minutes.">${esc(state.scratchpadDraft)}</textarea>
+            <div id="liveImagesStrip" class="img-strip-wrap">${imagesStripHtml(currentLiveImages(), {
+              emptyText: "Tip: Paste screenshots (Ctrl+V) here—live summaries & final minutes read them locally.",
+            })}</div>
           </div>
         </div>
       </div>
@@ -809,6 +1108,31 @@
     sp.addEventListener("input", () => {
       state.scratchpadDraft = sp.value;
       scheduleScratchpadSave();
+    });
+
+    root.querySelector("#btnLiveAddImage").addEventListener("click", async () => {
+      if (!state.activeMeeting || !state.activeMeeting.id) {
+        pickDraftImagesViaFileInput();
+        return;
+      }
+      const meetingId = state.activeMeeting.id;
+      const res = await callApi("add_meeting_image_dialog", meetingId);
+      if (!res.ok) {
+        if (res.error && !/cancel/i.test(res.error)) toast(res.error, "err");
+        return;
+      }
+      const added = Array.isArray(res.images) ? res.images : [];
+      if (state.activeMeeting && state.activeMeeting.id === meetingId) {
+        for (const item of added) {
+          upsertMeetingImage(state.liveImages, item);
+          if (item && item.segment) upsertSegment(item.segment);
+        }
+        if (state.view === "live") updateLiveImagesDom();
+      }
+      if (added.length) toast(`Added ${added.length} screenshot(s)`, "ok", 2000);
+    });
+    bindImageStripEvents(root.querySelector("#liveImagesStrip"), currentLiveImages(), {
+      onChange: updateLiveImagesDom,
     });
 
     const scroller = root.querySelector("#transcriptScroll");
@@ -1005,6 +1329,7 @@
     const templateId = state.draftTemplateId || "general";
     state.segments = [];
     state.liveSummary = null;
+    state.liveImages = [];
     state.elapsedS = 0;
     state.audioMonitorActive = false;
     state.transcriptAutoScroll = true;
@@ -1013,6 +1338,7 @@
       toast(res.error || "Could not start meeting", "err");
       return;
     }
+    const drafts = state.draftImages.splice(0);
     state.activeMeeting = res.meeting || null;
     state.sessionState = normState(res.session_state || "RECORDING");
     if (state.activeMeeting && state.scratchpadDraft.trim()) {
@@ -1020,6 +1346,24 @@
     }
     renderLiveView();
     syncSidebarStatus();
+    if (state.activeMeeting && drafts.length) {
+      const meetingId = state.activeMeeting.id;
+      let uploaded = 0;
+      for (const d of drafts) {
+        const up = await callApi("add_meeting_image", meetingId, d.data_url, d.caption || "", d.filename || "screenshot.png");
+        if (up.ok && up.image) {
+          uploaded += 1;
+          if (state.activeMeeting && state.activeMeeting.id === meetingId) {
+            upsertMeetingImage(state.liveImages, { ...up.image, thumb_url: up.thumb_url || d.data_url });
+            if (up.segment) upsertSegment(up.segment);
+            if (state.view === "live") updateLiveImagesDom();
+          }
+        } else {
+          toast(up.error || `Failed to upload ${d.filename || "screenshot"}`, "err");
+        }
+      }
+      if (uploaded) toast(`Attached ${uploaded} screenshot(s)`, "ok", 2000);
+    }
   }
 
   async function handlePauseMeeting() {
@@ -1669,6 +2013,7 @@
     }
     const res = await callApi("get_meeting", meetingId);
     if (res.ok) {
+      res.images = Array.isArray(res.images) ? res.images.map(normalizeMeetingImage).filter(Boolean) : [];
       state.selectedMeetingDetail = res;
       state.historyTemplateId = res.meeting && res.meeting.template_id ? res.meeting.template_id : "general";
       state.historyMinutesEditing = false;
@@ -1689,12 +2034,39 @@
     `;
   }
 
+  function updateHistoryImagesDom() {
+    const det = state.selectedMeetingDetail;
+    const m = det && det.meeting ? det.meeting : null;
+    if (!det || !m) return;
+    if (!Array.isArray(det.images)) det.images = [];
+    const imgs = det.images;
+    const segs = Array.isArray(det.segments) ? det.segments : [];
+    const spTab = document.querySelector('#view-history [data-htab="scratchpad"]');
+    if (spTab) spTab.textContent = imgs.length ? `Scratchpad · ${imgs.length}` : "Scratchpad";
+    const trTab = document.querySelector('#view-history [data-htab="transcript"]');
+    if (trTab) trTab.textContent = `Transcript (${segs.length})`;
+    const countEl = document.getElementById("histImagesCount");
+    if (countEl) countEl.textContent = `${imgs.length} saved`;
+    const wrap = document.getElementById("histImagesWrap");
+    if (!wrap) return;
+    wrap.innerHTML = imagesStripHtml(imgs, {
+      grid: true,
+      emptyText: "No screenshots attached to this meeting yet.",
+      confirmPrefix: "del-hist-img",
+    });
+    bindImageStripEvents(wrap, imgs, {
+      confirmPrefix: "del-hist-img",
+      onChange: updateHistoryImagesDom,
+    });
+  }
+
   function renderHistoryView() {
     const root = document.getElementById("view-history");
     if (!root) return;
     const det = state.selectedMeetingDetail;
     const m = det && det.meeting ? det.meeting : null;
     const segs = det && Array.isArray(det.segments) ? det.segments : [];
+    const imgs = det && Array.isArray(det.images) ? det.images : [];
     const ctx = det && det.context_bundle ? det.context_bundle : null;
     const delKey = m ? `del-meeting-${m.id}` : "";
 
@@ -1755,7 +2127,7 @@
 
             <div class="tabs">
               <button class="tab-btn${state.historyTab === "minutes" ? " active" : ""}" data-htab="minutes" type="button">Final Minutes</button>
-              <button class="tab-btn${state.historyTab === "scratchpad" ? " active" : ""}" data-htab="scratchpad" type="button">Scratchpad</button>
+              <button class="tab-btn${state.historyTab === "scratchpad" ? " active" : ""}" data-htab="scratchpad" type="button">${imgs.length ? `Scratchpad · ${imgs.length}` : "Scratchpad"}</button>
               <button class="tab-btn${state.historyTab === "transcript" ? " active" : ""}" data-htab="transcript" type="button">Transcript (${segs.length})</button>
             </div>
 
@@ -1789,6 +2161,17 @@
                 </div>
                 <textarea class="textarea" id="histScratchpadEditor" style="min-height:260px;">${esc(m.scratchpad_md || "")}</textarea>
               </div>
+              <div class="card">
+                <div class="card-header">
+                  <h3 class="card-title">Screenshots <span class="dim tnum" id="histImagesCount" style="font-size:11.5px;font-weight:400">${imgs.length} saved</span></h3>
+                  <button class="btn btn-secondary btn-sm" id="btnHistAddImage" type="button">+ Image</button>
+                </div>
+                <div id="histImagesWrap">${imagesStripHtml(imgs, {
+                  grid: true,
+                  emptyText: "No screenshots attached to this meeting yet.",
+                  confirmPrefix: "del-hist-img",
+                })}</div>
+              </div>
             ` : ""}
 
             ${state.historyTab === "transcript" ? `
@@ -1796,15 +2179,17 @@
                 ${segs.length
                   ? segs.map((seg) => {
                       const kind = normKind(seg.kind);
+                      const isScreenshot = String(seg.speaker || "").toLowerCase() === "screenshot";
                       const isEditing = state.editingSegmentId === seg.id;
                       const isYou = String(seg.speaker || "").toLowerCase() === "you";
-                      const cls = kind === "BOOKMARK" ? "bookmark" : (isYou ? "you" : "others");
+                      const cls = kind === "BOOKMARK" ? (isScreenshot ? "screenshot" : "bookmark") : (isYou ? "you" : "others");
+                      const badgeText = kind === "BOOKMARK" ? (isScreenshot ? "Screenshot" : "Bookmark") : (seg.speaker || "Others");
                       if (isEditing) {
                         return `
                           <div class="segment-card ${cls}">
                             <div class="row">
                               ${kind === "BOOKMARK"
-                                ? `<span class="badge badge-bookmark">Bookmark</span>`
+                                ? `<span class="badge badge-${cls}">${esc(badgeText)}</span>`
                                 : `<select class="select" id="editSegSpeaker" style="padding:3px 7px;font-size:12px;">
                                     <option value="You"${isYou ? " selected" : ""}>You</option>
                                     <option value="Others"${!isYou ? " selected" : ""}>Others</option>
@@ -1821,12 +2206,12 @@
                       return `
                         <div class="segment-card ${cls}">
                           <div class="segment-meta">
-                            <span class="badge badge-${cls}">${esc(kind === "BOOKMARK" ? "Bookmark" : (seg.speaker || "Others"))}</span>
+                            <span class="badge badge-${cls}">${esc(badgeText)}</span>
                             <span class="mono dim">${fmtTimer(seg.start_s)}</span>
                             <span class="spacer"></span>
                             <button class="btn btn-ghost btn-xs hist-edit-seg" data-seg-id="${esc(seg.id)}" type="button">Edit</button>
                           </div>
-                          <p class="segment-text">${esc(seg.text || (kind === "BOOKMARK" ? "Bookmarked moment" : ""))}</p>
+                          <p class="segment-text">${esc(seg.text || (kind === "BOOKMARK" ? (isScreenshot ? "Captured screenshot" : "Bookmarked moment") : ""))}</p>
                         </div>
                       `;
                     }).join("")
@@ -1997,6 +2382,35 @@
         toast("Scratchpad saved", "ok", 1800);
       });
     }
+    const histAddImg = root.querySelector("#btnHistAddImage");
+    if (histAddImg) {
+      histAddImg.addEventListener("click", async () => {
+        const res = await callApi("add_meeting_image_dialog", m.id);
+        if (!res.ok) {
+          if (res.error && !/cancel/i.test(res.error)) toast(res.error, "err");
+          return;
+        }
+        const added = Array.isArray(res.images) ? res.images : [];
+        if (state.selectedMeetingDetail && state.selectedMeetingDetail.meeting && state.selectedMeetingDetail.meeting.id === m.id) {
+          if (!Array.isArray(state.selectedMeetingDetail.images)) state.selectedMeetingDetail.images = [];
+          if (!Array.isArray(state.selectedMeetingDetail.segments)) state.selectedMeetingDetail.segments = [];
+          for (const item of added) {
+            upsertMeetingImage(state.selectedMeetingDetail.images, item);
+            if (item && item.segment) {
+              const sIdx = item.segment.id ? state.selectedMeetingDetail.segments.findIndex((s) => s.id === item.segment.id) : -1;
+              if (sIdx >= 0) state.selectedMeetingDetail.segments[sIdx] = item.segment;
+              else state.selectedMeetingDetail.segments.push(item.segment);
+            }
+          }
+          if (state.view === "history") updateHistoryImagesDom();
+        }
+        if (added.length) toast(`Added ${added.length} screenshot(s)`, "ok", 2000);
+      });
+    }
+    bindImageStripEvents(root.querySelector("#histImagesWrap"), imgs, {
+      confirmPrefix: "del-hist-img",
+      onChange: updateHistoryImagesDom,
+    });
     root.querySelectorAll(".hist-edit-seg").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.editingSegmentId = btn.dataset.segId;
@@ -2674,6 +3088,27 @@
         upsertSegment(evt.segment);
         break;
       }
+      case "meeting_image_added": {
+        const imgObj = normalizeMeetingImage({ ...(evt.image || {}), thumb_url: evt.thumb_url || "" });
+        if (!imgObj) break;
+        if (state.activeMeeting && state.activeMeeting.id === evt.meeting_id) {
+          upsertMeetingImage(state.liveImages, imgObj);
+          if (evt.segment) upsertSegment(evt.segment);
+          if (state.view === "live") updateLiveImagesDom();
+        }
+        if (state.selectedMeetingDetail && state.selectedMeetingDetail.meeting && state.selectedMeetingDetail.meeting.id === evt.meeting_id) {
+          if (!Array.isArray(state.selectedMeetingDetail.images)) state.selectedMeetingDetail.images = [];
+          upsertMeetingImage(state.selectedMeetingDetail.images, imgObj);
+          if (evt.segment) {
+            if (!Array.isArray(state.selectedMeetingDetail.segments)) state.selectedMeetingDetail.segments = [];
+            const sIdx = evt.segment.id ? state.selectedMeetingDetail.segments.findIndex((s) => s.id === evt.segment.id) : -1;
+            if (sIdx >= 0) state.selectedMeetingDetail.segments[sIdx] = evt.segment;
+            else state.selectedMeetingDetail.segments.push(evt.segment);
+          }
+          if (state.view === "history") updateHistoryImagesDom();
+        }
+        break;
+      }
       case "live_summary": {
         state.liveSummary = evt.summary || null;
         if (state.view === "live") updateLiveSummaryDom();
@@ -2684,6 +3119,7 @@
         state.sessionState = "IDLE";
         state.activeMeeting = null;
         state.scratchpadDraft = "";
+        state.liveImages = [];
         syncSidebarStatus();
         toast(`Meeting finalized: ${m && m.title ? m.title : "Saved"}`, "ok", 3500);
         refreshMeetings().then(() => {
@@ -2826,6 +3262,9 @@
     if (state.activeMeeting && state.activeMeeting.id) {
       const mRes = await callApi("get_meeting", state.activeMeeting.id);
       if (mRes.ok && Array.isArray(mRes.segments)) state.segments = mRes.segments;
+      if (mRes.ok && Array.isArray(mRes.images)) {
+        state.liveImages = mRes.images.map(normalizeMeetingImage).filter(Boolean);
+      }
     }
     if (state.selectedMeetingId) {
       await loadMeetingDetail(state.selectedMeetingId);
@@ -2867,6 +3306,7 @@
         closeModal();
       }
     });
+    document.addEventListener("paste", handleLiveImagePaste);
     // Prevent WebView2 from navigating away if a file is dropped outside the dropzone.
     window.addEventListener("dragover", (e) => e.preventDefault());
     window.addEventListener("drop", (e) => {

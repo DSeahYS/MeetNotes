@@ -1,15 +1,42 @@
 from __future__ import annotations
 
+import base64
 import json
 import re
+from io import BytesIO
+from pathlib import Path
 from typing import Any, Callable, Sequence
 
 import httpx
+from PIL import Image, ImageOps
 
 from app.models import ChatMessage, ContextBundle, LiveSummary, Meeting, utc_now_iso
 
 _FENCE_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
 _BRACE_RE = re.compile(r"(\{.*\})", re.DOTALL)
+_VISION_UNSUPPORTED_TERMS = ("image", "vision", "multimodal", "does not support", "not supported")
+
+
+def encode_image_for_ollama(path: Path, max_dim: int = 1280) -> str:
+    try:
+        limit = max(1, int(max_dim))
+        with Image.open(path) as opened:
+            img = ImageOps.exif_transpose(opened)
+            img.load()
+            has_alpha = img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
+            if has_alpha:
+                rgba = img.convert("RGBA")
+                rgb = Image.new("RGB", rgba.size, (20, 20, 22))
+                rgb.paste(rgba, mask=rgba.getchannel("A"))
+            else:
+                rgb = img.convert("RGB")
+            if max(rgb.size) > limit:
+                rgb.thumbnail((limit, limit), Image.Resampling.LANCZOS)
+            buf = BytesIO()
+            rgb.save(buf, format="JPEG", quality=85)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return ""
 
 
 def _extract_json_object(raw: str) -> dict[str, Any] | None:
@@ -168,8 +195,8 @@ class OllamaClient:
         body = (response.text or "").lower()
         return "context length" in body or "too long" in body or "prompt is longer" in body
 
-    def _shrink_messages(self, messages: list[dict[str, str]]) -> list[dict[str, str]]:
-        shrunk: list[dict[str, str]] = []
+    def _shrink_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        shrunk: list[dict[str, Any]] = []
         for msg in messages:
             content = str(msg.get("content") or "")
             if msg.get("role") == "system" and len(content) > 1200:
@@ -182,6 +209,41 @@ class OllamaClient:
                 shrunk.append(msg)
         return shrunk
 
+    def _is_vision_unsupported(self, response: httpx.Response) -> bool:
+        if response.status_code != 400:
+            return False
+        body = (response.text or "").lower()
+        return any(term in body for term in _VISION_UNSUPPORTED_TERMS)
+
+    def _attach_images(
+        self,
+        messages: Sequence[dict[str, Any]],
+        images_b64: Sequence[str] | None,
+    ) -> list[dict[str, Any]]:
+        copied = [dict(m) for m in messages]
+        clean = [b for b in (images_b64 or []) if b]
+        if not clean:
+            return copied
+        for idx in range(len(copied) - 1, -1, -1):
+            if copied[idx].get("role") == "user":
+                copied[idx]["images"] = list(clean)
+                break
+        return copied
+
+    def _has_images(self, messages: Sequence[dict[str, Any]]) -> bool:
+        return any(bool(m.get("images")) for m in messages)
+
+    def _strip_images(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        stripped: list[dict[str, Any]] = []
+        for msg in messages:
+            if "images" in msg:
+                copy = dict(msg)
+                copy.pop("images", None)
+                stripped.append(copy)
+            else:
+                stripped.append(msg)
+        return stripped
+
     def _should_retry_without_think(self, response: httpx.Response, payload: dict[str, Any]) -> bool:
         if "think" not in payload or response.status_code != 400:
             return False
@@ -190,7 +252,7 @@ class OllamaClient:
 
     def chat(
         self,
-        messages: Sequence[dict[str, str]],
+        messages: Sequence[dict[str, Any]],
         *,
         model: str | None = None,
         num_ctx: int | None = None,
@@ -199,10 +261,11 @@ class OllamaClient:
         stream: bool = False,
         on_chunk: Callable[[str], None] | None = None,
         timeout: float = 180.0,
+        images_b64: Sequence[str] | None = None,
     ) -> str:
         payload: dict[str, Any] = {
             "model": model or self.default_model,
-            "messages": [dict(m) for m in messages],
+            "messages": self._attach_images(messages, images_b64),
             "stream": stream,
             "options": {"num_ctx": int(num_ctx or self.default_num_ctx)},
             "think": think,
@@ -213,7 +276,12 @@ class OllamaClient:
         with self._client(timeout=timeout) as client:
             if not stream:
                 resp = client.post("/api/chat", json=payload)
-                for _ in range(2):
+                for _ in range(3):
+                    if self._has_images(payload["messages"]) and self._is_vision_unsupported(resp):
+                        payload = dict(payload)
+                        payload["messages"] = self._strip_images(payload["messages"])
+                        resp = client.post("/api/chat", json=payload)
+                        continue
                     if self._should_retry_without_think(resp, payload):
                         payload = dict(payload)
                         payload.pop("think", None)
@@ -230,14 +298,19 @@ class OllamaClient:
                 return str((data.get("message") or {}).get("content") or "").strip()
 
             full_parts: list[str] = []
-            for attempt in range(3):
+            for attempt in range(4):
                 with client.stream("POST", "/api/chat", json=payload) as resp:
-                    if attempt < 2 and self._should_retry_without_think(resp, payload):
+                    if attempt < 3 and self._has_images(payload["messages"]) and self._is_vision_unsupported(resp):
+                        resp.read()
+                        payload = dict(payload)
+                        payload["messages"] = self._strip_images(payload["messages"])
+                        continue
+                    if attempt < 3 and self._should_retry_without_think(resp, payload):
                         resp.read()
                         payload = dict(payload)
                         payload.pop("think", None)
                         continue
-                    if attempt < 2 and self._is_context_overflow(resp):
+                    if attempt < 3 and self._is_context_overflow(resp):
                         resp.read()
                         payload = dict(payload)
                         payload["messages"] = self._shrink_messages(payload["messages"])
@@ -274,16 +347,22 @@ class OllamaClient:
         *,
         model: str | None = None,
         num_ctx: int | None = None,
+        images_b64: Sequence[str] | None = None,
     ) -> LiveSummary:
-        system_prompt = _format_system_context(
-            glossary_text,
-            context_bundle,
+        imgs = [b for b in (images_b64 or []) if b][-3:]
+        extra = (
             "You maintain a terse, live rolling summary during an ongoing meeting. "
             "Respond ONLY with valid JSON having keys: "
             '{"bullets": [string], "action_items": [string], "open_questions": [string]}. '
             "Keep at most 5 bullets, 5 action items, and 4 open questions. Be factual and concise. "
-            "Never include meta-instructions about JSON format or summarization rules in the output.",
+            "Never include meta-instructions about JSON format or summarization rules in the output."
         )
+        if imgs:
+            extra += (
+                " If screenshot images are attached, incorporate relevant visible text, "
+                "numbers, charts, or UI details alongside the transcript."
+            )
+        system_prompt = _format_system_context(glossary_text, context_bundle, extra)
         user_parts = []
         if scratchpad_md.strip():
             user_parts.append(f"User scratchpad notes (prioritize these):\n{scratchpad_md.strip()}")
@@ -299,6 +378,7 @@ class OllamaClient:
             format_json=True,
             stream=False,
             timeout=60.0,
+            images_b64=imgs or None,
         )
         parsed = _extract_json_object(raw)
         if parsed is not None:
@@ -330,14 +410,23 @@ class OllamaClient:
         title: str = "",
         model: str | None = None,
         num_ctx: int | None = None,
+        images_b64: Sequence[str] | None = None,
     ) -> dict[str, Any]:
+        imgs = [b for b in (images_b64 or []) if b][:6]
         merge_rule = (
             "You are generating structured final meeting minutes.\n"
             "CRITICAL SCRATCHPAD MERGE RULE: Treat the user's rough scratchpad bullets as high-priority anchors. "
             "Expand every scratchpad point using exact details from the transcript, verify names/numbers against the "
             "transcript and glossary, and integrate them directly into summary_md, decisions, action_items, and "
-            "open_questions. Never discard a scratchpad item; if the transcript lacks detail on one, note that cleanly.\n\n"
-            "Respond ONLY with valid JSON having these exact keys:\n"
+            "open_questions. Never discard a scratchpad item; if the transcript lacks detail on one, note that cleanly."
+        )
+        if imgs:
+            merge_rule += (
+                "\nIf screenshot images are attached, integrate visible details (text, numbers, charts, "
+                "diagrams, or UI details) from the screenshots with the scratchpad and transcript."
+            )
+        merge_rule += (
+            "\n\nRespond ONLY with valid JSON having these exact keys:\n"
             '{"summary_md": string, "decisions": [string], "action_items": [string], "open_questions": [string]}'
         )
         template_section = f"Meeting template instructions:\n{template_prompt.strip()}" if template_prompt.strip() else ""
@@ -366,6 +455,7 @@ class OllamaClient:
             format_json=True,
             stream=False,
             timeout=240.0,
+            images_b64=imgs or None,
         )
         parsed = _extract_json_object(raw)
         if parsed is not None:

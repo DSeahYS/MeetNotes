@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import threading
 import uuid
@@ -13,8 +15,8 @@ import webview
 from app.audio_capture import list_audio_devices as _list_audio_devices
 from app.context_builder import build_folder_context, is_probably_binary
 from app.db import Database, slugify_name
-from app.models import ContextDoc, utc_now_iso
-from app.ollama_client import OllamaClient
+from app.models import ContextDoc, MeetingImage, SegmentKind, utc_now_iso
+from app.ollama_client import OllamaClient, encode_image_for_ollama
 from app.session import SessionController, render_meeting_markdown
 from app.templates_store import TemplatesStore
 from app.transcriber import Transcriber
@@ -51,6 +53,42 @@ def _err(exc: Exception | str) -> dict[str, Any]:
     return {"ok": False, "error": str(exc)}
 
 
+_MAX_IMAGE_BYTES = 20 * 1024 * 1024
+
+
+def _decode_image_data(data_url: str) -> bytes:
+    raw = (data_url or "").strip()
+    if not raw:
+        raise ValueError("Image data is empty")
+    if raw.lower().startswith("data:"):
+        header, sep, payload = raw.partition(",")
+        if not sep:
+            raise ValueError("Malformed data URL")
+        header_low = header.lower()
+        if not header_low.startswith("data:image/") or ";base64" not in header_low:
+            raise ValueError("Expected a base64 image data URL")
+        b64_text = payload
+    else:
+        b64_text = raw
+    b64_compact = "".join(b64_text.split())
+    if len(b64_compact) > (_MAX_IMAGE_BYTES * 4 // 3) + 1024:
+        raise ValueError("Image exceeds 20 MB limit")
+    try:
+        decoded = base64.b64decode(b64_compact, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError(f"Invalid base64 image data: {exc}") from exc
+    if not decoded:
+        raise ValueError("Image data is empty")
+    if len(decoded) > _MAX_IMAGE_BYTES:
+        raise ValueError("Image exceeds 20 MB limit")
+    return decoded
+
+
+def _make_thumb_url(path: Path, max_dim: int = 320) -> str:
+    b64 = encode_image_for_ollama(path, max_dim=max_dim)
+    return f"data:image/jpeg;base64,{b64}" if b64 else ""
+
+
 class MeetNotesAPI:
     def __init__(
         self,
@@ -78,6 +116,66 @@ class MeetNotesAPI:
         if include_content:
             data["content"] = self._db.read_context_doc_content(doc)
         return data
+
+    def _serialize_image(self, image: MeetingImage, include_thumb: bool = True) -> dict[str, Any]:
+        data = image.model_dump(mode="json")
+        if include_thumb:
+            data["thumb_url"] = _make_thumb_url(Path(image.disk_path))
+        return data
+
+    def _compute_image_start_s(self, meeting_id: str) -> float:
+        active = self._session.get_active_meeting()
+        if active is not None and active.id == meeting_id:
+            return round(self._session.get_elapsed_s(), 2)
+        segments = self._db.list_segments(meeting_id)
+        if segments:
+            last = segments[-1]
+            return float(last.end_s or last.start_s or 0.0)
+        return 0.0
+
+    def _add_image_bytes(
+        self,
+        meeting_id: str,
+        raw_bytes: bytes,
+        caption: str = "",
+        filename: str = "screenshot.png",
+    ) -> dict[str, Any]:
+        if not raw_bytes:
+            raise ValueError("Image data is empty")
+        if len(raw_bytes) > _MAX_IMAGE_BYTES:
+            raise ValueError("Image exceeds 20 MB limit")
+        if self._db.get_meeting(meeting_id) is None:
+            raise KeyError(f"Meeting not found: {meeting_id}")
+        start_s = self._compute_image_start_s(meeting_id)
+        image = self._db.add_meeting_image(
+            meeting_id,
+            raw_bytes,
+            start_s=start_s,
+            caption=caption,
+            filename=filename,
+        )
+        seg = self._db.add_segment(
+            meeting_id,
+            kind=SegmentKind.BOOKMARK,
+            start_s=start_s,
+            end_s=start_s,
+            speaker="Screenshot",
+            text=(caption or "").strip() or "Screenshot attached",
+            is_provisional=False,
+        )
+        image_dict = image.model_dump(mode="json")
+        seg_dict = seg.model_dump(mode="json")
+        thumb_url = _make_thumb_url(Path(image.disk_path))
+        self._emit({"type": "transcript_segment", "segment": seg_dict})
+        self._emit(
+            {
+                "type": "meeting_image_added",
+                "meeting_id": meeting_id,
+                "image": image_dict,
+                "thumb_url": thumb_url,
+            }
+        )
+        return {"image": image_dict, "thumb_url": thumb_url, "segment": seg_dict}
 
     # Bootstrap and settings
 
@@ -512,6 +610,7 @@ class MeetNotesAPI:
             if meeting is None:
                 return _err(f"Meeting not found: {meeting_id}")
             segments = self._db.list_segments(meeting_id)
+            images = self._db.list_meeting_images(meeting_id)
             bundle_dump: dict[str, Any] | None = None
             if meeting.folder_id:
                 folder = self._db.get_folder(meeting.folder_id, sync_disk=False)
@@ -524,8 +623,79 @@ class MeetNotesAPI:
             return _ok(
                 meeting=meeting.model_dump(mode="json"),
                 segments=[s.model_dump(mode="json") for s in segments],
+                images=[self._serialize_image(img) for img in images],
                 context_bundle=bundle_dump,
             )
+        except Exception as exc:
+            return _err(exc)
+
+    def add_meeting_image(
+        self,
+        meeting_id: str,
+        data_url: str,
+        caption: str = "",
+        filename: str = "screenshot.png",
+    ) -> dict[str, Any]:
+        try:
+            raw_bytes = _decode_image_data(data_url)
+            added = self._add_image_bytes(meeting_id, raw_bytes, caption=caption, filename=filename)
+            return _ok(**added)
+        except Exception as exc:
+            return _err(exc)
+
+    def add_meeting_image_dialog(self, meeting_id: str) -> dict[str, Any]:
+        try:
+            if self._desktop is None or self._desktop.main_window is None:
+                return _err("Main window is not available for file picker")
+            selection = self._desktop.main_window.create_file_dialog(
+                webview.FileDialog.OPEN,
+                allow_multiple=True,
+                file_types=(
+                    "Images (*.png;*.jpg;*.jpeg;*.webp;*.bmp)",
+                    "All files (*.*)",
+                ),
+            )
+            if not selection:
+                return _ok(images=[])
+            added_list: list[dict[str, Any]] = []
+            for raw_path in selection:
+                p = Path(raw_path)
+                if not p.is_file():
+                    continue
+                if p.stat().st_size > _MAX_IMAGE_BYTES:
+                    raise ValueError(f"{p.name} exceeds 20 MB limit")
+                added = self._add_image_bytes(meeting_id, p.read_bytes(), caption="", filename=p.name)
+                added_list.append({**added["image"], "thumb_url": added["thumb_url"], "segment": added["segment"]})
+            return _ok(images=added_list)
+        except Exception as exc:
+            return _err(exc)
+
+    def get_meeting_image_data(self, image_id: str) -> dict[str, Any]:
+        try:
+            image = self._db.get_meeting_image(image_id)
+            if image is None:
+                return _err(f"Meeting image not found: {image_id}")
+            resolved = Path(image.disk_path).resolve()
+            if not resolved.is_relative_to(self._db.images_dir.resolve()):
+                return _err("Invalid image path")
+            if not resolved.is_file():
+                return _err("Image file not found on disk")
+            b64 = base64.b64encode(resolved.read_bytes()).decode("ascii")
+            return _ok(image=image.model_dump(mode="json"), data_url=f"data:image/png;base64,{b64}")
+        except Exception as exc:
+            return _err(exc)
+
+    def update_meeting_image_caption(self, image_id: str, caption: str) -> dict[str, Any]:
+        try:
+            image = self._db.update_meeting_image_caption(image_id, caption)
+            return _ok(image=image.model_dump(mode="json"))
+        except Exception as exc:
+            return _err(exc)
+
+    def delete_meeting_image(self, image_id: str) -> dict[str, Any]:
+        try:
+            self._db.delete_meeting_image(image_id)
+            return _ok()
         except Exception as exc:
             return _err(exc)
 
@@ -601,12 +771,13 @@ class MeetNotesAPI:
             if meeting is None:
                 return _err(f"Meeting not found: {meeting_id}")
             segments = self._db.list_segments(meeting_id)
+            images = self._db.list_meeting_images(meeting_id)
             folder_name = ""
             if meeting.folder_id:
                 folder = self._db.get_folder(meeting.folder_id, sync_disk=False)
                 if folder:
                     folder_name = folder.name
-            markdown = render_meeting_markdown(meeting, segments, folder_name=folder_name)
+            markdown = render_meeting_markdown(meeting, segments, folder_name=folder_name, images=images)
             mode = (target or "folder").lower()
             if mode == "string":
                 return _ok(path="", markdown=markdown)

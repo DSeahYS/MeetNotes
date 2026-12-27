@@ -13,12 +13,13 @@ from app.models import (
     ContextBundle,
     LiveSummary,
     Meeting,
+    MeetingImage,
     SegmentKind,
     SessionState,
     TranscriptSegment,
     utc_now_iso,
 )
-from app.ollama_client import OllamaClient
+from app.ollama_client import OllamaClient, encode_image_for_ollama
 from app.templates_store import TemplatesStore
 from app.transcriber import Transcriber
 
@@ -44,10 +45,31 @@ def format_transcript_text(segments: list[TranscriptSegment]) -> str:
     return "\n".join(lines)
 
 
+def _select_images_for_final(images: list[MeetingImage], limit: int = 6) -> list[MeetingImage]:
+    if len(images) <= limit:
+        return list(images)
+    head = limit // 2
+    tail = limit - head
+    return list(images[:head]) + list(images[-tail:])
+
+
+def _encode_images_for_ollama(images: list[MeetingImage]) -> list[str]:
+    encoded: list[str] = []
+    for img in images:
+        path = Path(img.disk_path)
+        if not path.is_file():
+            continue
+        b64 = encode_image_for_ollama(path)
+        if b64:
+            encoded.append(b64)
+    return encoded
+
+
 def render_meeting_markdown(
     meeting: Meeting,
     segments: list[TranscriptSegment],
     folder_name: str = "",
+    images: list[MeetingImage] | None = None,
 ) -> str:
     lines = [f"# {meeting.title}", ""]
     lines.append(f"- **Date:** {(meeting.started_at or '')[:19].replace('T', ' ')}")
@@ -78,6 +100,16 @@ def render_meeting_markdown(
         lines.extend(["## Scratchpad Notes", "", meeting.scratchpad_md.strip(), ""])
     if segments:
         lines.extend(["## Transcript", "", format_transcript_text(segments), ""])
+    if images:
+        lines.append("## Screenshots")
+        lines.append("")
+        for img in images:
+            ts = format_timestamp(img.start_s)
+            caption = " ".join(((img.caption or "").strip() or img.filename or "Screenshot").split())
+            lines.append(f"### [{ts}] {caption}")
+            lines.append("")
+            lines.append(f"![{caption}]({img.disk_path})")
+            lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -115,7 +147,7 @@ class SessionController:
         self._run_started_mono = 0.0
         self._last_activity_mono = time.monotonic()
         self._idle_unloaded = True
-        self._last_summary_sig: tuple[int, str] = (0, "")
+        self._last_summary_sig: tuple[int, str, tuple[tuple[str, str], ...]] = (0, "", ())
 
         self.db.mark_orphaned_meetings_interrupted()
 
@@ -295,7 +327,7 @@ class SessionController:
             self._state = SessionState.RECORDING
             self._elapsed_base_s = 0.0
             self._run_started_mono = time.monotonic()
-            self._last_summary_sig = (0, "")
+            self._last_summary_sig = (0, "", ())
             self._stop_workers.clear()
             self._touch_activity()
 
@@ -454,15 +486,17 @@ class SessionController:
         if meeting is None:
             raise RuntimeError("No active meeting to summarize")
         segments = self.db.list_segments(meeting.id)
-        sig = (len(segments), meeting.scratchpad_md or "")
+        images = self.db.list_meeting_images(meeting.id)
+        sig = (len(segments), meeting.scratchpad_md or "", tuple((img.id, img.caption) for img in images))
         if not force and sig == self._last_summary_sig:
             return self.get_live_summary()
-        if not segments and not (meeting.scratchpad_md or "").strip():
+        if not segments and not (meeting.scratchpad_md or "").strip() and not images:
             return self.get_live_summary()
 
         settings = self.db.get_settings()
         glossary, bundle = self._build_context_for_meeting(meeting)
         transcript_text = format_transcript_text(segments)
+        images_b64 = _encode_images_for_ollama(images[-3:])
         summary = self.ollama.generate_live_summary(
             meeting.id,
             transcript_text,
@@ -471,6 +505,7 @@ class SessionController:
             context_bundle=bundle,
             model=settings.ollama_model,
             num_ctx=settings.num_ctx,
+            images_b64=images_b64 or None,
         )
         with self._lock:
             self._live_summary = summary
@@ -536,8 +571,10 @@ class SessionController:
         template = self.templates.get_template(tid)
         settings = self.db.get_settings()
         segments = self.db.list_segments(meeting_id)
+        images = self.db.list_meeting_images(meeting_id)
         transcript_text = format_transcript_text(segments)
         glossary, bundle = self._build_context_for_meeting(meeting)
+        images_b64 = _encode_images_for_ollama(_select_images_for_final(images, limit=6))
         minutes = self.ollama.generate_final_minutes(
             transcript_text=transcript_text,
             scratchpad_md=meeting.scratchpad_md,
@@ -547,6 +584,7 @@ class SessionController:
             title=meeting.title,
             model=settings.ollama_model,
             num_ctx=settings.num_ctx,
+            images_b64=images_b64 or None,
         )
         updated = self.db.update_meeting(
             meeting_id,

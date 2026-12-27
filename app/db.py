@@ -3,11 +3,15 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 import sqlite3
 import threading
 import uuid
+from io import BytesIO
 from pathlib import Path
 from typing import Any
+
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.context_builder import estimate_tokens
 from app.models import (
@@ -16,6 +20,7 @@ from app.models import (
     ContextDoc,
     Folder,
     Meeting,
+    MeetingImage,
     SegmentKind,
     TranscriptSegment,
     utc_now_iso,
@@ -34,6 +39,15 @@ def _sanitize_md_filename(filename: str) -> str:
     base = Path(filename or "note.md").name
     stem = _SAFE_FILENAME_RE.sub("-", Path(base).stem).strip("-._") or "note"
     return f"{stem}.md"
+
+
+def _sanitize_image_filename(filename: str) -> str:
+    base = Path(filename or "screenshot.png").name
+    stem = _SAFE_FILENAME_RE.sub("-", Path(base).stem).strip("-._") or "screenshot"
+    ext = Path(base).suffix.lower()
+    if ext not in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"):
+        ext = ".png"
+    return f"{stem}{ext}"
 
 
 def _sha256_text(text: str) -> str:
@@ -67,7 +81,15 @@ class Database:
         self.recordings_dir = self.data_dir / "recordings"
         self.templates_dir = self.data_dir / "templates"
         self.exports_dir = self.data_dir / "exports"
-        for d in (self.data_dir, self.folders_dir, self.recordings_dir, self.templates_dir, self.exports_dir):
+        self.images_dir = self.data_dir / "images"
+        for d in (
+            self.data_dir,
+            self.folders_dir,
+            self.recordings_dir,
+            self.templates_dir,
+            self.exports_dir,
+            self.images_dir,
+        ):
             d.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / "meetnotes.db"
         self._lock = threading.RLock()
@@ -142,6 +164,22 @@ class Database:
 
             CREATE INDEX IF NOT EXISTS idx_segments_meeting_time
                 ON transcript_segments(meeting_id, start_s);
+
+            CREATE TABLE IF NOT EXISTS meeting_images (
+                id TEXT PRIMARY KEY,
+                meeting_id TEXT NOT NULL,
+                start_s REAL NOT NULL DEFAULT 0.0,
+                filename TEXT NOT NULL,
+                disk_path TEXT NOT NULL,
+                caption TEXT NOT NULL DEFAULT '',
+                width INTEGER NOT NULL DEFAULT 0,
+                height INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_images_meeting_time
+                ON meeting_images(meeting_id, start_s, created_at);
 
             CREATE TABLE IF NOT EXISTS chat_messages (
                 id TEXT PRIMARY KEY,
@@ -242,6 +280,24 @@ class Database:
             text=row["text"],
             is_provisional=bool(row["is_provisional"]),
         )
+
+    def _row_to_image(self, row: sqlite3.Row) -> MeetingImage:
+        return MeetingImage(
+            id=row["id"],
+            meeting_id=row["meeting_id"],
+            start_s=float(row["start_s"]),
+            filename=row["filename"],
+            disk_path=row["disk_path"],
+            caption=row["caption"],
+            width=int(row["width"]),
+            height=int(row["height"]),
+            created_at=row["created_at"],
+        )
+
+    def _meeting_images_dir(self, meeting_id: str) -> Path:
+        if not meeting_id or Path(meeting_id).name != meeting_id or meeting_id in (".", ".."):
+            raise ValueError(f"Invalid meeting id for image storage: {meeting_id}")
+        return _ensure_within(self.images_dir, self.images_dir / meeting_id)
 
     def _row_to_chat(self, row: sqlite3.Row) -> ChatMessage:
         return ChatMessage(
@@ -724,6 +780,12 @@ class Database:
                     audio.unlink()
             except (ValueError, OSError):
                 pass
+        try:
+            img_dir = self._meeting_images_dir(meeting_id)
+            if img_dir.is_dir():
+                shutil.rmtree(img_dir, ignore_errors=True)
+        except ValueError:
+            pass
 
     def mark_orphaned_meetings_interrupted(self) -> int:
         with self._lock:
@@ -786,6 +848,122 @@ class Database:
             self._conn.commit()
             updated = self._conn.execute("SELECT * FROM transcript_segments WHERE id = ?", (segment_id,)).fetchone()
             return self._row_to_segment(updated)
+
+    def add_meeting_image(
+        self,
+        meeting_id: str,
+        raw_bytes: bytes,
+        *,
+        start_s: float = 0.0,
+        caption: str = "",
+        filename: str = "screenshot.png",
+    ) -> MeetingImage:
+        if not raw_bytes:
+            raise ValueError("Image data is empty")
+        try:
+            with Image.open(BytesIO(raw_bytes)) as probe:
+                probe.verify()
+            with Image.open(BytesIO(raw_bytes)) as opened:
+                img = ImageOps.exif_transpose(opened)
+                img.load()
+                has_alpha = img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
+                if has_alpha:
+                    normalized = img.convert("RGBA")
+                elif img.mode not in ("RGB", "RGBA"):
+                    normalized = img.convert("RGB")
+                else:
+                    normalized = img
+                width, height = normalized.size
+                png_buf = BytesIO()
+                normalized.save(png_buf, format="PNG")
+                png_bytes = png_buf.getvalue()
+        except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
+            raise ValueError(f"Invalid image data: {exc}") from exc
+
+        clean_name = _sanitize_image_filename(filename)
+        image_id = str(uuid.uuid4())
+        now = utc_now_iso()
+        target_dir = self._meeting_images_dir(meeting_id)
+
+        with self._lock:
+            exists = self._conn.execute("SELECT 1 FROM meetings WHERE id = ?", (meeting_id,)).fetchone()
+            if exists is None:
+                raise KeyError(f"Meeting not found: {meeting_id}")
+            target_dir.mkdir(parents=True, exist_ok=True)
+            target_path = _ensure_within(self.images_dir, target_dir / f"{image_id}.png")
+            target_path.write_bytes(png_bytes)
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO meeting_images
+                        (id, meeting_id, start_s, filename, disk_path, caption, width, height, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        image_id,
+                        meeting_id,
+                        float(start_s),
+                        clean_name,
+                        str(target_path),
+                        (caption or "").strip(),
+                        int(width),
+                        int(height),
+                        now,
+                    ),
+                )
+                self._conn.commit()
+            except Exception:
+                try:
+                    target_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
+            row = self._conn.execute("SELECT * FROM meeting_images WHERE id = ?", (image_id,)).fetchone()
+            return self._row_to_image(row)
+
+    def list_meeting_images(self, meeting_id: str) -> list[MeetingImage]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM meeting_images
+                WHERE meeting_id = ?
+                ORDER BY start_s ASC, created_at ASC, rowid ASC
+                """,
+                (meeting_id,),
+            ).fetchall()
+            return [self._row_to_image(r) for r in rows]
+
+    def get_meeting_image(self, image_id: str) -> MeetingImage | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM meeting_images WHERE id = ?", (image_id,)).fetchone()
+            return self._row_to_image(row) if row is not None else None
+
+    def update_meeting_image_caption(self, image_id: str, caption: str) -> MeetingImage:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM meeting_images WHERE id = ?", (image_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"Meeting image not found: {image_id}")
+            self._conn.execute(
+                "UPDATE meeting_images SET caption = ? WHERE id = ?",
+                ((caption or "").strip(), image_id),
+            )
+            self._conn.commit()
+            updated = self._conn.execute("SELECT * FROM meeting_images WHERE id = ?", (image_id,)).fetchone()
+            return self._row_to_image(updated)
+
+    def delete_meeting_image(self, image_id: str) -> None:
+        with self._lock:
+            row = self._conn.execute("SELECT disk_path FROM meeting_images WHERE id = ?", (image_id,)).fetchone()
+            if row is None:
+                return
+            self._conn.execute("DELETE FROM meeting_images WHERE id = ?", (image_id,))
+            self._conn.commit()
+        try:
+            target = _ensure_within(self.images_dir, Path(row["disk_path"]))
+            if target.is_file():
+                target.unlink()
+        except (ValueError, OSError):
+            pass
 
     def add_chat_message(
         self,

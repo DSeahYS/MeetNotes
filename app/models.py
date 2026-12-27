@@ -74,6 +74,18 @@ class TranscriptSegment(BaseModel):
     is_provisional: bool = False
 
 
+class MeetingImage(BaseModel):
+    id: str
+    meeting_id: str
+    start_s: float = 0.0
+    filename: str
+    disk_path: str
+    caption: str = ""
+    width: int = 0
+    height: int = 0
+    created_at: str
+
+
 class LiveSummary(BaseModel):
     meeting_id: str
     updated_at: str
